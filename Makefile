@@ -1,0 +1,63 @@
+# Minimal RV64 checker binary built from:
+#   main.c                generated from $(COMMONS)/main.c using the /* @ca:... */ comment anchors
+#   nolibc_rv64.h         Linux RV64 freestanding syscall shim for bare-metal cross-toolchain builds
+#   checker.s             verified RV64 machine words (.word 0x...) emitted by ConAguaRISCV.Bridge.EmitChecker
+#   $(COMMONS)/pins.bin   pin data, embedded via --embed-dir=$(COMMONS)
+#   $(COMMONS)/reasons.h  abort reason messages, included via -I$(COMMONS)
+#
+# Builds natively on RISC-V Linux (`cc -std=gnu23 -O2`) or cross-compiles on x86-64
+# via `riscv64-unknown-elf-gcc -DCA_NOLIBC` and runs under `qemu-riscv64`.
+
+HOST_ARCH := $(shell uname -m)
+CFLAGS ?= -O2
+CON_AGUA ?= .lake/packages/ConAgua
+COMMONS ?= $(CON_AGUA)/commons
+PRELUDE ?= $(CON_AGUA)/vendor/con-leche/pins/leanprover-lean4-v4.36.0.prelude.ndjson
+
+main.c: $(COMMONS)/main.c Makefile
+	python3 -c 'import sys; s = open(sys.argv[1]).read(); \
+	reps = [ \
+	  ("/* @ca:headers-begin */", "#ifdef CA_NOLIBC\n#include \"nolibc_rv64.h\"\n#else"), \
+	  ("/* @ca:threads-include-begin */", "#ifndef CA_NO_THREADS"), \
+	  ("/* @ca:threads-include-end */", "#endif"), \
+	  ("/* @ca:headers-end */", "#endif"), \
+	  ("/* @ca:threads-impl-begin */", "#ifndef CA_NO_THREADS"), \
+	  ("/* @ca:threads-impl-end */", \
+	   "#else\nstatic int run_jobs(int jobs, uint8_t *in, uint64_t in_len, uint8_t *s, uint64_t s_len, uint8_t *base) {\n  (void)jobs; (void)in; (void)in_len; (void)s; (void)s_len; (void)base;\n  fprintf(stderr, \"--jobs > 1 is not supported on RV64 (use --jobs=1)\\n\");\n  return 3;\n}\n#endif"), \
+	]; \
+	[sys.exit(f"missing/ambiguous anchor: {a!r}") for a, _ in reps if s.count(a) != 1]; \
+	[s := s.replace(a, b, 1) for a, b in reps]; \
+	open(sys.argv[2], "w").write(f"/* Generated from {sys.argv[1]} by Makefile; do not edit. */\n" + s)' $< $@.tmp
+	mv $@.tmp $@
+
+ifeq ($(HOST_ARCH),riscv64)
+CC ?= cc
+RUN ?=
+checker: main.c checker.s $(COMMONS)/pins.bin $(COMMONS)/reasons.h
+	$(CC) -DCA_NO_THREADS -std=gnu23 $(CFLAGS) -I$(COMMONS) --embed-dir=$(COMMONS) -o $@ main.c checker.s
+else
+RV_CC ?= /usr/bin/riscv64-unknown-elf-gcc
+QEMU ?= /usr/bin/qemu-riscv64
+RUN ?= $(QEMU)
+checker: main.c nolibc_rv64.h rv64_linux.ld checker.s $(COMMONS)/pins.bin $(COMMONS)/reasons.h
+	$(RV_CC) -DCA_NOLIBC -DCA_NO_THREADS -std=gnu23 $(CFLAGS) -nostdlib -mno-relax -march=rv64ima -mabi=lp64 -mcmodel=medany -T rv64_linux.ld -I$(COMMONS) --embed-dir=$(COMMONS) -o $@ main.c checker.s
+endif
+
+check: checker
+	out=$$($(RUN) ./checker $(PRELUDE)); echo "$$out"; test "$$out" = "accept"
+	printf 'not json\n' > checker-smoke.ndjson
+	out=$$($(RUN) ./checker checker-smoke.ndjson); rc=$$?; echo "$$out"; test $$rc = 3 && test "$$out" = "ok 1"
+	cp $(PRELUDE) checker-cmp-sol.ndjson
+	out=$$($(RUN) ./checker --compare $(PRELUDE) checker-cmp-sol.ndjson); echo "$$out"; test "$$out" = "accept"
+	rm -f checker-smoke.ndjson checker-cmp-sol.ndjson
+	@echo "make check: ok"
+
+ELAN_LAKE ?= $(HOME)/.elan/bin/lake
+
+regen:
+	$(ELAN_LAKE) exe emit-checker --asm checker.s
+
+clean:
+	rm -f checker main.c main.c.tmp checker-smoke.ndjson checker-cmp-sol.ndjson
+
+.PHONY: check regen clean

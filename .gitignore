@@ -1,0 +1,6 @@
+.lake/
+/checker
+/main.c
+/main.c.tmp
+/checker-smoke.ndjson
+/checker-cmp-sol.ndjson

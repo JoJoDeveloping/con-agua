@@ -1,0 +1,22 @@
+name = "ConAguaRISCV"
+version = "0.1.0"
+defaultTargets = ["ConAguaRISCV"]
+
+[leanOptions]
+autoImplicit = false
+relaxedAutoImplicit = false
+
+[[require]]
+name = "ConAgua"
+git = "https://github.com/JoJoDeveloping/con-agua"
+rev = "big-move"
+
+[[lean_lib]]
+name = "ConAguaRISCV"
+allowNonModules = true
+roots = ["ConAguaRISCV"]
+globs = ["ConAguaRISCV", "ConAguaRISCV.+"]
+
+[[lean_exe]]
+name = "emit-checker"
+root = "ConAguaRISCV.Bridge.EmitChecker"
