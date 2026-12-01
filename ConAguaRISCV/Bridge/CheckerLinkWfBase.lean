@@ -1334,4 +1334,83 @@ theorem farTotalWords_flatMap_perm {α : Type} {xs ys : List α} (h : xs.Perm ys
   | swap x y l => simp only [List.flatMap_cons, farTotalWords_append]; omega
   | trans _ _ ih1 ih2 => exact ih1.trans ih2
 
+theorem coldAbortStubs_lblNames (pfx : String) (ks : List _root_.L.Word) :
+    lblNames (coldAbortStubs pfx ks) = ks.map (abortStubLabel pfx) := by
+  induction ks with
+  | nil => rfl
+  | cons k rest ih =>
+    simp only [coldAbortStubs, List.flatMap_cons, lblNames_append,
+      lblNames_of_allInstrs (li_allInstrs _ _), List.map_cons]
+    have h1 : lblNames [Asm.lbl (abortStubLabel pfx k)] = [abortStubLabel pfx k] := rfl
+    have h2 : lblNames [Asm.j abortLabel] = [] := rfl
+    rw [h1, h2]
+    simpa [coldAbortStubs] using ih
+
+theorem coldAbortStubs_noT6Branch (pfx : String) (ks : List _root_.L.Word) :
+    noT6Branch (coldAbortStubs pfx ks) = true := by
+  refine noT6Branch_flatMap fun k _ => ?_
+  simp only [noT6Branch_append, Bool.and_eq_true,
+    noT6Branch_of_allInstrs (li_allInstrs _ _), and_true]
+  exact ⟨rfl, rfl⟩
+
+theorem coldAbortStubs_targetsIn (pfx : String) (ks : List _root_.L.Word) (t : String)
+    (ht : t ∈ targetsIn (coldAbortStubs pfx ks)) : t = abortLabel := by
+  rw [coldAbortStubs, targetsIn_flatMap, List.mem_flatMap] at ht
+  obtain ⟨k, _, hk⟩ := ht
+  have h1 : targetsIn [Asm.lbl (abortStubLabel pfx k)] = [] := rfl
+  have h2 : targetsIn [Asm.j abortLabel] = [abortLabel] := rfl
+  rw [targetsIn_append, targetsIn_append, h1, targetsIn_of_allInstrs (li_allInstrs _ _), h2] at hk
+  simpa using hk
+
+theorem coldAbortStubs_farTotalWords_le (pfx : String) (ks : List _root_.L.Word) :
+    farTotalWords (coldAbortStubs pfx ks) ≤ 14 * ks.length := by
+  induction ks with
+  | nil => simp [coldAbortStubs, farTotalWords]
+  | cons k rest ih =>
+    simp only [coldAbortStubs, List.flatMap_cons, farTotalWords_append, List.length_cons] at ih ⊢
+    have h1 : farTotalWords [Asm.lbl (abortStubLabel pfx k)] = 0 := rfl
+    have h2 : farTotalWords (li AbiReg.a0 k.toBitVec) ≤ 10 := by
+      rw [farTotalWords_of_allInstrs (li_allInstrs _ _)]
+      exact li_length_le _ _
+    have h3 : farTotalWords [Asm.j abortLabel] = 4 := rfl
+    omega
+
+theorem isAbort0Stmt_imp_abortNonZeroConst_none {s : Stmt} (h : isAbort0Stmt s = true) :
+    abortNonZeroConst? s = none := by
+  cases s with
+  | abort e =>
+    cases e with
+    | const w =>
+      dsimp only [isAbort0Stmt] at h
+      split at h
+      · simp_all [abortNonZeroConst?]
+      · cases h
+    | _ => simp [isAbort0Stmt] at h
+  | _ => cases h
+
+theorem isAbort0Stmt_imp_stmtColdAbortConstsRaw_nil {s : Stmt} (h : isAbort0Stmt s = true) :
+    stmtColdAbortConstsRaw s = [] := by
+  cases s with
+  | abort _ => rfl
+  | _ => cases h
+
+theorem stmtColdAbortConstsRaw_ite_skip_l (cond : Cond) {s2 : Stmt} (hs2 : s2 ≠ .skip) :
+    stmtColdAbortConstsRaw (.ite cond .skip s2) =
+      match abortNonZeroConst? s2 with
+      | some k => [k]
+      | none => stmtColdAbortConstsRaw s2 := by
+  cases s2 with
+  | skip => contradiction
+  | _ => rfl
+
+theorem stmtColdAbortConstsRaw_ite_gen (cond : Cond) {s1 s2 : Stmt} (hs1 : s1 ≠ .skip) (hs2 : s2 ≠ .skip) :
+    stmtColdAbortConstsRaw (.ite cond s1 s2) =
+      stmtColdAbortConstsRaw s1 ++ stmtColdAbortConstsRaw s2 := by
+  cases s2 with
+  | skip => contradiction
+  | _ =>
+    cases s1 with
+    | skip => contradiction
+    | _ => rfl
+
 end ConAgua.RISCV.Bridge

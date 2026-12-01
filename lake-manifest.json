@@ -5,7 +5,7 @@
    "type": "git",
    "subDir": null,
    "scope": "",
-   "rev": "b56ab4543f2bc50300d8d48336c1960dba506e42",
+   "rev": "a0ef4c41f54c1b03c0803639d77c42a747905c27",
    "name": "ConAgua",
    "manifestFile": "lake-manifest.json",
    "inputRev": "big-move",

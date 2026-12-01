@@ -573,7 +573,7 @@ theorem checkerRom_accept_twinAccepts
     h₂ hacc
 
 /-- End-to-end backward soundness: an accepting RV64 execution of `checkerRom` implies
-    the input proof chunks parse and typecheck cleanly and admit a ZFC model (`ConLeche.Model V env`). -/
+    the input proof chunks parse and typecheck cleanly and admit a ZFC model (`ConLeche.IsModel`). -/
 theorem checkerRom_accept_model.{w_u} (V : Type w_u) [ConLeche.SetTheory V]
     (hPlat : System.Platform.numBits = 64)
     (initSt : RV64.State) (hpc0 : initSt.pc = 0#64)
@@ -603,12 +603,12 @@ theorem checkerRom_accept_model.{w_u} (V : Type w_u) [ConLeche.SetTheory V]
     (hret : finalSt.pc = (initSt.getReg AbiReg.ra &&& ~~~1#64))
     (ha0Out : finalSt.getReg AbiReg.a0 = acceptWord.toBitVec)
     (ha1Out : finalSt.getReg AbiReg.a1 = 0#64) :
-    ∃ pins' preC rc F env,
+    ∃ pins' preC rc env,
       ConLeche.Frontend.parseChunks [inBytes] = Except.ok rc ∧
         ConLeche.checkDeclsPure ConLeche.CheckMode.verified
-          (ConLeche.fueledOps ConLeche.CheckMode.verified F) pins'
+          (ConLeche.pureOps ConLeche.CheckMode.verified) pins'
           (ConLeche.Frontend.preparePrelude preC rc.decls).toList = Except.ok env ∧
-          Nonempty (ConLeche.Model V env) :=
+          ∃ model, ConLeche.IsModel V model (· ∈ ConLeche.constantsOf rc.decls.toList) :=
   ConAgua.Final.twinAccepts_model V
     (checkerRom_accept_twinAccepts hPlat initSt hpc0 ha0 ha1 ha2 ha3 ha4 hin64 hpins64 hIn64 hPins64
       hRegAlign hReg64 hDisjInPins hDisjInReg hDisjPinsReg hInMem hPinsMem hRegZero hStackA hStackB

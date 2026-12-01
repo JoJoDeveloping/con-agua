@@ -1094,6 +1094,7 @@ theorem progExecB_step (env : CodeEnv) (L : ProgLayout env.tab) (p : _root_.L.Pr
         (fl.isLeaf = false → stmtCallResValid fl.alloc s = true) →
         (fl.useT5Gp = true → stmtHasCopyScan s = false) →
         (stmtHasAbort0 s = true → Abort0StubOk env.toGen pfx) →
+        (∀ k ∈ stmtColdAbortConstsRaw s, AbortKStubOk env.toGen pfx k) →
         b < 2 ^ 64 →
         isAligned sp 8 = true →
         L.stackLimit.toNat + stackNeedB p b s { mem := lm, loc := loc } ≤ sp.toNat →
@@ -1118,11 +1119,11 @@ theorem progExecB_step (env : CodeEnv) (L : ProgLayout env.tab) (p : _root_.L.Pr
             (fun _ => false) (fun _ => false) tco
             (execB p b s { mem := lm, loc := loc }) := by
   intro b s hcall fl hfl tco lm loc sp pfx lblId brkLbl retLbl retPc isTail pre post
-    hsOk hsArgs hVf hTmp hLeaf hSafe hCallRes hCopyScan habort0 hb64 hal hlim htop hretLbl hbrkLbl hTail hlink
+    hsOk hsArgs hVf hTmp hLeaf hSafe hCallRes hCopyScan habort0 habortK hb64 hal hlim htop hretLbl hbrkLbl hTail hlink
     st hpc hgp ht5 hsp hs0 hm hf hhdr htco
   rw [← near_totalSize_eq, ← near_totalSize_eq]
   exact progExecB_step_gen env.toGen L p hpOk hpArgs hFns b s hcall fl hfl tco lm loc
-    sp pfx lblId brkLbl retLbl retPc isTail pre post hsOk hsArgs hVf hTmp hLeaf hSafe hCallRes hCopyScan habort0 hb64 hal hlim htop hretLbl hbrkLbl
+    sp pfx lblId brkLbl retLbl retPc isTail pre post hsOk hsArgs hVf hTmp hLeaf hSafe hCallRes hCopyScan habort0 habortK hb64 hal hlim htop hretLbl hbrkLbl
     (by simpa [CodeEnv.toGen, near_totalSize_eq] using hTail) hlink st (by simpa [near_totalSize_eq] using hpc) hgp ht5 hsp hs0 hm hf hhdr htco
 
 theorem prog_run_sim (env : CodeEnv) (L : ProgLayout env.tab) (p : _root_.L.Prog)

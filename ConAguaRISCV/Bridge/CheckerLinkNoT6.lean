@@ -1332,23 +1332,29 @@ theorem compileSR_noT6Branch (tab : Tab) (fl : FrameLayout) (hfl : AllocNoT6 fl)
       dsimp only [compileSR]
       split
       · exact compileCR_noT6Branch tab fl hfl 0 pfx cond lblId true _
-      · simp only [noT6Branch_append, Bool.and_eq_true, compileCR_noT6Branch tab fl hfl,
+      · split
+        · exact compileCR_noT6Branch tab fl hfl 0 pfx cond lblId true _
+        simp only [noT6Branch_append, Bool.and_eq_true, compileCR_noT6Branch tab fl hfl,
           ih1, true_and, and_true]; rfl
     · by_cases h1 : s1 = .skip
       · subst h1
         have heq : compileSR tab fl pfx lblId brkLbl retLbl isTail (.ite cond .skip s2) =
             if isAbort0Stmt s2 then
               compileCR tab fl 0 pfx lblId cond false s!"{pfx}_abort0stub"
-            else
-              let endLbl := s!"{pfx}_endif_{lblId}"
-              let (cc, id1) := compileCR tab fl 0 pfx (lblId + 1) cond true endLbl
-              let (c2, id2) := compileSR tab fl pfx id1 brkLbl retLbl false s2
-              (cc ++ c2 ++ [Asm.lbl endLbl], id2) := by
+            else match abortNonZeroConst? s2 with
+              | some k => compileCR tab fl 0 pfx lblId cond false (abortStubLabel pfx k)
+              | none =>
+                let endLbl := s!"{pfx}_endif_{lblId}"
+                let (cc, id1) := compileCR tab fl 0 pfx (lblId + 1) cond true endLbl
+                let (c2, id2) := compileSR tab fl pfx id1 brkLbl retLbl false s2
+                (cc ++ c2 ++ [Asm.lbl endLbl], id2) := by
           cases s2 with | skip => contradiction | _ => rfl
         rw [heq]
         split
         · exact compileCR_noT6Branch tab fl hfl 0 pfx cond lblId false _
-        · dsimp only
+        · split
+          · exact compileCR_noT6Branch tab fl hfl 0 pfx cond lblId false _
+          dsimp only
           simp only [noT6Branch_append, Bool.and_eq_true, compileCR_noT6Branch tab fl hfl, ih2,
             true_and, and_true]; rfl
       · have heq : (compileSR tab fl pfx lblId brkLbl retLbl isTail (.ite cond s1 s2)).1 =
@@ -1490,7 +1496,8 @@ theorem compileFn_noT6Branch (tab : Tab) (f : FnName) (fd : FunDecl) :
   let coldStubs : List AsmItem :=
     (if needRetarget then [Asm.lbl s!"{pfx}_errstub", Asm.j errLabel] else []) ++
     (if hasExh then [Asm.lbl s!"{pfx}_exhstub", Asm.j exhaustedLabel] else []) ++
-    (if hasAb0 then [Asm.lbl s!"{pfx}_abort0stub", Asm.addi AbiReg.a0 AbiReg.zero 0#12, Asm.j abortLabel] else [])
+    (if hasAb0 then [Asm.lbl s!"{pfx}_abort0stub", Asm.addi AbiReg.a0 AbiReg.zero 0#12, Asm.j abortLabel] else []) ++
+    coldAbortStubs pfx (stmtColdAbortConsts fd.body)
   have hpush : noT6Branch framePush = true := by
     dsimp only [framePush]
     split
@@ -1534,7 +1541,7 @@ theorem compileFn_noT6Branch (tab : Tab) (f : FnName) (fd : FunDecl) :
       split <;> rfl
     have h3 : noT6Branch (if hasAb0 = true then [Asm.lbl s!"{pfx}_abort0stub", Asm.addi AbiReg.a0 AbiReg.zero 0#12, Asm.j abortLabel] else []) = true := by
       split <;> rfl
-    simp only [noT6Branch_append, Bool.and_eq_true, h1, h2, h3, and_self]
+    simp only [noT6Branch_append, Bool.and_eq_true, h1, h2, h3, coldAbortStubs_noT6Branch, and_self]
   change noT6Branch ((if needRetarget then prologue.map rt ++ bodyCode.map rt else prologue ++ bodyCode) ++
     fallthroughZero ++ epilogueCode ++ coldStubs) = true
   simp only [noT6Branch_append, Bool.and_eq_true, hmain, hft, hepi, hcold, and_self]

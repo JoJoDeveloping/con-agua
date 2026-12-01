@@ -112,12 +112,12 @@ theorem checkerProgMini_drv_model.{w_u} (V : Type w_u) [ConLeche.SetTheory V]
     (hctlf : (w.words (.t0 ctlfArr)).size = 0)
     (h₂ : L.run checkerProgMini N₂ "check" [] w = .ok (rs₂, m₂))
     (hacc : rs₂.headD 0 = acceptWord) :
-    ∃ pins preC rc F env,
+    ∃ pins preC rc env,
       ConLeche.Frontend.parseChunks [b] = Except.ok rc ∧
         ConLeche.checkDeclsPure ConLeche.CheckMode.verified
-          (ConLeche.fueledOps ConLeche.CheckMode.verified F) pins
+          (ConLeche.pureOps ConLeche.CheckMode.verified) pins
           (ConLeche.Frontend.preparePrelude preC rc.decls).toList = Except.ok env ∧
-          Nonempty (ConLeche.Model V env) :=
+          ∃ model, ConLeche.IsModel V model (· ∈ ConLeche.constantsOf rc.decls.toList) :=
   ConAgua.Final.checkerProg_drv_model V b pb sz (inputsOK_of_mini hin) N₁ hN₁ rs₁ m₁ h₁ hge
     N₂ hN₂ w rs₂ m₂ hw hmode hlo hhi hctlf h₂ (hacc.trans acceptWord_eq)
 
@@ -177,12 +177,12 @@ theorem checkerProgIMini_drv_model.{w_u} (V : Type w_u) [ConLeche.SetTheory V]
     (hctlf : (w.words (.t0 ctlfArr)).size = 0)
     (h₂ : L.run checkerProgIMini N₂ "check" [] w = .ok (rs₂, m₂))
     (hacc : rs₂.headD 0 = acceptWord) :
-    ∃ pins preC rc F env,
+    ∃ pins preC rc env,
       ConLeche.Frontend.parseChunks [b] = Except.ok rc ∧
         ConLeche.checkDeclsPure ConLeche.CheckMode.verified
-          (ConLeche.fueledOps ConLeche.CheckMode.verified F) pins
+          (ConLeche.pureOps ConLeche.CheckMode.verified) pins
           (ConLeche.Frontend.preparePrelude preC rc.decls).toList = Except.ok env ∧
-          Nonempty (ConLeche.Model V env) :=
+          ∃ model, ConLeche.IsModel V model (· ∈ ConLeche.constantsOf rc.decls.toList) :=
   checkerProgMini_drv_model V b pb sz hin (N₁ + inlineSlack) hN₁ rs₁ m₁
     (checkerProgIMini_refines_ok h₁) hge (N₂ + inlineSlack) hN₂ w rs₂ m₂
     hw hmode hlo hhi hctlf (checkerProgIMini_refines_ok h₂) hacc
@@ -378,10 +378,9 @@ theorem checkerProgMini_cmpSeq_model.{w_u} (V : Type w_u) [ConLeche.SetTheory V]
     (bC bS pb : ByteArray) (h64 : System.Platform.numBits = 64)
     {fuel : Nat} (hf : fuel ≤ abiFuel)
     (h : CmpAccSSzMini sz fuel checkerProgMini bC bS pb) :
-    ∃ (rcC : ConLeche.Frontend.ParseResultD) (preC : ConLeche.Frontend.PreludeIx),
+    ∃ (rcC : ConLeche.Frontend.ParseResultD),
       ConLeche.Frontend.parseChunks [bC] = .ok rcC ∧
-      Nonempty (ConLeche.Model V (ConLeche.streamEnv
-        ((ConLeche.Frontend.preparePrelude preC rcC.decls).toList.map ConLeche.Cached.sideRecord))) :=
+      ∃ model, ConLeche.IsModel V model (· ∈ ConLeche.constantsOf rcC.decls.toList) :=
   ConAgua.Final.checkerProg_cmpSeq_model V sz hsz hsz6 bC bS pb h64 (cmpAccSSz_of_mini sz hf h)
 
 theorem checkerProgMini_cmpSeq_no_False.{w_u} (V : Type w_u) [ConLeche.SetTheory V]
@@ -410,10 +409,9 @@ theorem checkerProgIMini_cmpSeq_model.{w_u} (V : Type w_u) [ConLeche.SetTheory V
     (bC bS pb : ByteArray) (h64 : System.Platform.numBits = 64)
     {fuel : Nat} (hf : fuel + inlineSlack ≤ abiFuel)
     (h : CmpAccSSzMini sz fuel checkerProgIMini bC bS pb) :
-    ∃ (rcC : ConLeche.Frontend.ParseResultD) (preC : ConLeche.Frontend.PreludeIx),
+    ∃ (rcC : ConLeche.Frontend.ParseResultD),
       ConLeche.Frontend.parseChunks [bC] = .ok rcC ∧
-      Nonempty (ConLeche.Model V (ConLeche.streamEnv
-        ((ConLeche.Frontend.preparePrelude preC rcC.decls).toList.map ConLeche.Cached.sideRecord))) :=
+      ∃ model, ConLeche.IsModel V model (· ∈ ConLeche.constantsOf rcC.decls.toList) :=
   checkerProgMini_cmpSeq_model V sz hsz hsz6 bC bS pb h64 hf (cmpAccSSzMini_of_inline sz h)
 
 theorem checkerProgIMini_cmpSeq_no_False.{w_u} (V : Type w_u) [ConLeche.SetTheory V]

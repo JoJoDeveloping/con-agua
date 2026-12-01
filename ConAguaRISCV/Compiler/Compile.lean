@@ -1201,6 +1201,99 @@ def stmtHasAbort0 : Stmt → Bool
   | .while _ b => stmtHasAbort0 b
   | _ => false
 
+/-- Extract constant code `k ≠ 0` when `s` is literally `.abort (.const k)`. -/
+def abortNonZeroConst? : Stmt → Option _root_.L.Word
+  | .abort (.const k) => if k == 0 then none else some k
+  | _ => none
+
+theorem eq_abortConst_of_abortNonZeroConst? {s : Stmt} {k : _root_.L.Word}
+    (h : abortNonZeroConst? s = some k) : s = .abort (.const k) ∧ k ≠ 0 := by
+  cases s with
+  | abort e =>
+    cases e with
+    | const w =>
+      dsimp only [abortNonZeroConst?] at h
+      by_cases hw : w = 0
+      · subst hw; simp at h
+      · have hb : (w == 0) = false := beq_false_of_ne hw
+        simp only [hb, Bool.false_eq_true, ↓reduceIte, Option.some.injEq] at h
+        subst h; exact ⟨rfl, hw⟩
+    | _ => cases h
+  | _ => cases h
+
+/-- Per-function cold abort stub label for constant exit code `k ≠ 0`. -/
+def abortStubLabel (pfx : String) (k : _root_.L.Word) : String :=
+  pfx ++ "_abort_" ++ Nat.repr k.toNat
+
+/-- All non-zero constant abort codes outlined from guarded `ite` arms in `s`, before deduplication. -/
+def stmtColdAbortConstsRaw : Stmt → List _root_.L.Word
+  | .seq s1 s2 => stmtColdAbortConstsRaw s1 ++ stmtColdAbortConstsRaw s2
+  | .ite _ s1 .skip =>
+    match abortNonZeroConst? s1 with
+    | some k => [k]
+    | none => stmtColdAbortConstsRaw s1
+  | .ite _ .skip s2 =>
+    match abortNonZeroConst? s2 with
+    | some k => [k]
+    | none => stmtColdAbortConstsRaw s2
+  | .ite _ s1 s2 => stmtColdAbortConstsRaw s1 ++ stmtColdAbortConstsRaw s2
+  | .while _ body => stmtColdAbortConstsRaw body
+  | _ => []
+
+/-- Deduplicate a list of `L.Word` constants preserving uniqueness. -/
+def dedupWords : List _root_.L.Word → List _root_.L.Word
+  | [] => []
+  | x :: xs =>
+    let rest := dedupWords xs
+    if rest.any (· == x) then rest else x :: rest
+
+theorem mem_dedupWords {xs : List _root_.L.Word} {x : _root_.L.Word} :
+    x ∈ dedupWords xs ↔ x ∈ xs := by
+  induction xs with
+  | nil => simp [dedupWords]
+  | cons a rest ih =>
+    dsimp only [dedupWords]
+    by_cases h : (dedupWords rest).any (· == a) = true
+    · simp only [h, ↓reduceIte, List.mem_cons]
+      have ha : a ∈ dedupWords rest := by
+        obtain ⟨y, hy, heq⟩ := List.any_eq_true.mp h
+        simp only [beq_iff_eq] at heq
+        subst heq; exact hy
+      constructor
+      · intro hx; exact Or.inr (ih.mp hx)
+      · rintro (rfl | hx)
+        · exact ha
+        · exact ih.mpr hx
+    · simp only [h, Bool.false_eq_true, ↓reduceIte, List.mem_cons]
+      rw [ih]
+
+theorem dedupWords_nodup (xs : List _root_.L.Word) : (dedupWords xs).Nodup := by
+  induction xs with
+  | nil => simp [dedupWords]
+  | cons a rest ih =>
+    dsimp only [dedupWords]
+    by_cases h : (dedupWords rest).any (· == a) = true
+    · simp only [h, ↓reduceIte]; exact ih
+    · simp only [h, Bool.false_eq_true, ↓reduceIte, List.nodup_cons]
+      refine ⟨fun ha => h (List.any_eq_true.mpr ⟨a, ha, beq_self_eq_true a⟩), ih⟩
+
+theorem dedupWords_length_le (xs : List _root_.L.Word) : (dedupWords xs).length ≤ xs.length := by
+  induction xs with
+  | nil => simp [dedupWords]
+  | cons a rest ih =>
+    dsimp only [dedupWords, List.length_cons]
+    split
+    · omega
+    · simp only [List.length_cons]; omega
+
+/-- Deduplicated non-zero constant abort codes outlined into per-function cold stubs. -/
+def stmtColdAbortConsts (s : Stmt) : List _root_.L.Word :=
+  dedupWords (stmtColdAbortConstsRaw s)
+
+/-- Cold tail stubs for non-zero constant aborts `k ∈ ks`. -/
+def coldAbortStubs (pfx : String) (ks : List _root_.L.Word) : List AsmItem :=
+  ks.flatMap fun k => [Asm.lbl (abortStubLabel pfx k)] ++ li AbiReg.a0 k.toBitVec ++ [Asm.j abortLabel]
+
 /-- True iff `es` is `[.var x_0, ..., .var x_{k-1}]` matching `xs` element-by-element. -/
 def isVarList : List Var → List Expr → Bool
   | [], [] => true
@@ -2755,19 +2848,23 @@ def compileSR (tab : Tab) (fl : FrameLayout) (pfx : String) (lblId : Nat)
   | .ite cond s1 .skip =>
     if isAbort0Stmt s1 then
       compileCR tab fl 0 pfx lblId cond true abort0Lbl
-    else
-      let endLbl := s!"{pfx}_endif_{lblId}"
-      let (cc, id1) := compileCR tab fl 0 pfx (lblId + 1) cond false endLbl
-      let (c1, id2) := compileSR tab fl pfx id1 brkLbl retLbl false s1
-      (cc ++ c1 ++ [Asm.lbl endLbl], id2)
+    else match abortNonZeroConst? s1 with
+      | some k => compileCR tab fl 0 pfx lblId cond true (abortStubLabel pfx k)
+      | none =>
+        let endLbl := s!"{pfx}_endif_{lblId}"
+        let (cc, id1) := compileCR tab fl 0 pfx (lblId + 1) cond false endLbl
+        let (c1, id2) := compileSR tab fl pfx id1 brkLbl retLbl false s1
+        (cc ++ c1 ++ [Asm.lbl endLbl], id2)
   | .ite cond .skip s2 =>
     if isAbort0Stmt s2 then
       compileCR tab fl 0 pfx lblId cond false abort0Lbl
-    else
-      let endLbl := s!"{pfx}_endif_{lblId}"
-      let (cc, id1) := compileCR tab fl 0 pfx (lblId + 1) cond true endLbl
-      let (c2, id2) := compileSR tab fl pfx id1 brkLbl retLbl false s2
-      (cc ++ c2 ++ [Asm.lbl endLbl], id2)
+    else match abortNonZeroConst? s2 with
+      | some k => compileCR tab fl 0 pfx lblId cond false (abortStubLabel pfx k)
+      | none =>
+        let endLbl := s!"{pfx}_endif_{lblId}"
+        let (cc, id1) := compileCR tab fl 0 pfx (lblId + 1) cond true endLbl
+        let (c2, id2) := compileSR tab fl pfx id1 brkLbl retLbl false s2
+        (cc ++ c2 ++ [Asm.lbl endLbl], id2)
   | .ite cond s1 s2 =>
     let elseLbl := s!"{pfx}_else_{lblId}"
     let endLbl  := s!"{pfx}_endif_{lblId}"
@@ -2778,17 +2875,19 @@ def compileSR (tab : Tab) (fl : FrameLayout) (pfx : String) (lblId : Nat)
     (cc ++ c1 ++ jEnd ++ [Asm.lbl elseLbl] ++ c2 ++ [Asm.lbl endLbl], id3)
   | .while cond body =>
     let loopLbl := s!"{pfx}_while_{lblId}"
+    let condLbl := s!"{pfx}_while_{lblId + 1}"
     let endLbl  := s!"{pfx}_endw_{lblId}"
-    let (cc, id1) := compileCR tab fl 0 pfx (lblId + 1) cond false endLbl
-    let (cb, id2) := compileSR tab fl pfx id1 (some endLbl) retLbl false body
+    let (cb, id1) := compileSR tab fl pfx (lblId + 2) (some endLbl) retLbl false body
+    let (cc, id2) := compileCR tab fl 0 pfx id1 cond true loopLbl
     let code :=
-      [Asm.lbl loopLbl] ++
-      cc ++
+      [Asm.j condLbl,
+       Asm.lbl loopLbl] ++
       cb ++
       [Asm.beq AbiReg.s0 AbiReg.zero exhaustedLabel,
        Asm.addi AbiReg.s0 AbiReg.s0 (-1#12),
-       Asm.j loopLbl,
-       Asm.lbl endLbl]
+       Asm.lbl condLbl] ++
+      cc ++
+      [Asm.lbl endLbl]
     (code, id2)
   | .brk =>
     let tgt := brkLbl.getD retLbl
@@ -3019,6 +3118,7 @@ def compileFnWith (rawAlloc : RegAlloc) (tab : Tab) (f : FnName) (fd : FunDecl) 
   let hasErr := hasBranchTo errLabel prologue || hasBranchTo errLabel bodyCode
   let hasExh := hasBranchTo exhaustedLabel bodyCode
   let hasAb0 := stmtHasAbort0 fd.body
+  let abConsts := stmtColdAbortConsts fd.body
   let needRetarget := hasErr || hasExh
   let exhSub? : Option String := if hasExh then some exhStubLbl else none
   let rt := retargetBranchItem errLabel errStubLbl exhaustedLabel exhSub?
@@ -3029,7 +3129,8 @@ def compileFnWith (rawAlloc : RegAlloc) (tab : Tab) (f : FnName) (fd : FunDecl) 
   let coldStubs : List AsmItem :=
     (if needRetarget then [Asm.lbl errStubLbl, Asm.j errLabel] else []) ++
     (if hasExh then [Asm.lbl exhStubLbl, Asm.j exhaustedLabel] else []) ++
-    (if hasAb0 then [Asm.lbl abort0Lbl, Asm.addi AbiReg.a0 AbiReg.zero 0#12, Asm.j abortLabel] else [])
+    (if hasAb0 then [Asm.lbl abort0Lbl, Asm.addi AbiReg.a0 AbiReg.zero 0#12, Asm.j abortLabel] else []) ++
+    coldAbortStubs pfx abConsts
   (if needRetarget then prologue.map rt ++ bodyCode.map rt else prologue ++ bodyCode) ++
     fallthroughZero ++ epilogueCode ++ coldStubs
 
@@ -3062,6 +3163,7 @@ def compileFn (tab : Tab) (f : FnName) (fd : FunDecl) : List AsmItem :=
   let hasErr := hasBranchTo errLabel prologue || hasBranchTo errLabel bodyCode
   let hasExh := hasBranchTo exhaustedLabel bodyCode
   let hasAb0 := stmtHasAbort0 fd.body
+  let abConsts := stmtColdAbortConsts fd.body
   let needRetarget := hasErr || hasExh
   let exhSub? : Option String := if hasExh then some exhStubLbl else none
   let rt := retargetBranchItem errLabel errStubLbl exhaustedLabel exhSub?
@@ -3072,7 +3174,8 @@ def compileFn (tab : Tab) (f : FnName) (fd : FunDecl) : List AsmItem :=
   let coldStubs : List AsmItem :=
     (if needRetarget then [Asm.lbl errStubLbl, Asm.j errLabel] else []) ++
     (if hasExh then [Asm.lbl exhStubLbl, Asm.j exhaustedLabel] else []) ++
-    (if hasAb0 then [Asm.lbl abort0Lbl, Asm.addi AbiReg.a0 AbiReg.zero 0#12, Asm.j abortLabel] else [])
+    (if hasAb0 then [Asm.lbl abort0Lbl, Asm.addi AbiReg.a0 AbiReg.zero 0#12, Asm.j abortLabel] else []) ++
+    coldAbortStubs pfx abConsts
   (if needRetarget then prologue.map rt ++ bodyCode.map rt else prologue ++ bodyCode) ++
     fallthroughZero ++ epilogueCode ++ coldStubs
 

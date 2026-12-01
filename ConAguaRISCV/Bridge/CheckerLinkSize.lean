@@ -2628,13 +2628,15 @@ private theorem compileSR_farTotalWords_le {tab : Tab} (ht : TabSmall32 tab)
     ∀ (s : Stmt) (inLoop : Bool) (lblId : Nat) (brkLbl : Option String) (isTail : Bool) (p : Prog),
       maxTempsStmt s + fl.nlocals < 100000 →
       stmtOkConst0B tab p fl.nlocals inLoop s = true →
-      farTotalWords (compileSR tab fl pfx lblId brkLbl retLbl isTail s).1 ≤ stmtBound32 tab.nres s := by
+      farTotalWords (compileSR tab fl pfx lblId brkLbl retLbl isTail s).1 +
+        14 * (stmtColdAbortConstsRaw s).length ≤ stmtBound32 tab.nres s := by
   intro s
   have ⟨hlen8, hbase8, hlen64, hbase64, hglob, _, hrom⟩ := tab_offsets_32 ht
   induction s with
-  | skip => intro _ _ _ _ _ _ _; exact Nat.le_refl _
+  | skip => intro _ _ _ _ _ _ _; simp only [stmtColdAbortConstsRaw, List.length_nil, Nat.mul_zero, Nat.add_zero]; exact Nat.le_refl _
   | set x e =>
     intro _ _ _ _ _ htmp hok
+    simp only [stmtColdAbortConstsRaw, List.length_nil, Nat.mul_zero, Nat.add_zero]
     simp only [maxTempsStmt] at htmp
     simp only [stmtOkConst0B, Bool.and_eq_true, decide_eq_true_eq] at hok
     have hslot := varSlotOff_32 hfl hnl x
@@ -2659,6 +2661,7 @@ private theorem compileSR_farTotalWords_le {tab : Tab} (ht : TabSmall32 tab)
           rw [farTotalWords_append]; omega
   | gset g e =>
     intro _ _ _ _ _ htmp hok
+    simp only [stmtColdAbortConstsRaw, List.length_nil, Nat.mul_zero, Nat.add_zero]
     simp only [maxTempsStmt] at htmp
     simp only [stmtOkConst0B, Bool.and_eq_true, decide_eq_true_eq] at hok
     dsimp only [compileSR, stmtBound32]
@@ -2671,9 +2674,10 @@ private theorem compileSR_farTotalWords_le {tab : Tab} (ht : TabSmall32 tab)
       have he := compileETo_farTotalWords_le ht fl hfl hnl e 0 AbiReg.a0 (by omega) hok.2
       have hst := storeMemOffGp_farTotalWords_le_32 fl.useT5Gp .sd AbiReg.a0 AbiReg.t0 (tab.globOff g) (hglob g hok.1).1 (hglob g hok.1).2
       rw [farTotalWords_append]; omega
-  | st8 _ _ _ => intro _ _ _ _ _ _ _; exact Nat.le_refl _
+  | st8 _ _ _ => intro _ _ _ _ _ _ _; simp only [stmtColdAbortConstsRaw, List.length_nil, Nat.mul_zero, Nat.add_zero]; exact Nat.le_refl _
   | st64 a i e =>
     intro _ _ _ _ _ htmp hok
+    simp only [stmtColdAbortConstsRaw, List.length_nil, Nat.mul_zero, Nat.add_zero]
     simp only [maxTempsStmt] at htmp
     simp only [stmtOkConst0B, Bool.and_eq_true] at hok
     have hp := compileStorePairR_farTotalWords_le ht fl hfl hnl i e (by omega) (by omega) hok.1.2 hok.2
@@ -2688,6 +2692,7 @@ private theorem compileSR_farTotalWords_le {tab : Tab} (ht : TabSmall32 tab)
     simp only [compileSR, hpair, farTotalWords_append, stmtBound32]; omega
   | st64t a t i e =>
     intro _ _ _ _ _ htmp hok
+    simp only [stmtColdAbortConstsRaw, List.length_nil, Nat.mul_zero, Nat.add_zero]
     simp only [maxTempsStmt] at htmp
     simp only [stmtOkConst0B, Bool.and_eq_true] at hok
     dsimp only [compileSR, stmtBound32]
@@ -2723,6 +2728,7 @@ private theorem compileSR_farTotalWords_le {tab : Tab} (ht : TabSmall32 tab)
       simp only [farTotalWords_append]; omega
   | st32t a t i e =>
     intro _ _ _ _ _ htmp hok
+    simp only [stmtColdAbortConstsRaw, List.length_nil, Nat.mul_zero, Nat.add_zero]
     simp only [maxTempsStmt] at htmp
     simp only [stmtOkConst0B, Bool.and_eq_true] at hok
     dsimp only [compileSR, stmtBound32]
@@ -2765,6 +2771,7 @@ private theorem compileSR_farTotalWords_le {tab : Tab} (ht : TabSmall32 tab)
     | some v =>
       rcases v with ⟨xs, f, args, es⟩
       obtain ⟨rfl, rfl, htc⟩ := tailCallRetMatch_spec hmatch
+      simp only [stmtColdAbortConstsRaw, List.nil_append, List.length_nil, Nat.mul_zero, Nat.add_zero]
       simp only [maxTempsStmt] at htmp
       simp only [stmtOkConst0B, Bool.and_eq_true] at hok
       simp only [isTailCallRet, Bool.and_eq_true, Bool.not_eq_true',
@@ -2780,6 +2787,8 @@ private theorem compileSR_farTotalWords_le {tab : Tab} (ht : TabSmall32 tab)
     | none =>
       have h1 := ih1 inLoop lblId brkLbl false p (by omega) hok.1
       have h2 := ih2 inLoop (compileSR tab fl pfx lblId brkLbl retLbl false s1).2 brkLbl isTail p (by omega) hok.2
+      have hraw : (stmtColdAbortConstsRaw (.seq s1 s2)).length =
+          (stmtColdAbortConstsRaw s1).length + (stmtColdAbortConstsRaw s2).length := List.length_append
       simp only [farTotalWords_append]; omega
   | ite cond s1 s2 ih1 ih2 =>
     intro inLoop lblId brkLbl isTail p htmp hok
@@ -2789,34 +2798,68 @@ private theorem compileSR_farTotalWords_le {tab : Tab} (ht : TabSmall32 tab)
     · subst hs2
       dsimp only [compileSR, stmtBound32]
       split
-      · have hc := compileCR_farTotalWords_le ht fl hfl 0 hnl pfx cond lblId true (toString pfx ++ toString "_abort0stub") (by omega) hok.1.1
-        omega
-      · let endLbl := toString pfx ++ toString "_endif_" ++ toString lblId
-        let id1 := (compileCR tab fl 0 pfx (lblId + 1) cond false endLbl).2
-        have hc := compileCR_farTotalWords_le ht fl hfl 0 hnl pfx cond (lblId + 1) false endLbl (by omega) hok.1.1
-        have h1 := ih1 inLoop id1 brkLbl false p (by omega) hok.1.2
-        have he : farTotalWords [Asm.lbl endLbl] = 0 := rfl
-        dsimp only [endLbl, id1] at hc h1 he
-        simp only [farTotalWords_append]; omega
+      · next hab =>
+        have h0 := isAbort0Stmt_imp_stmtColdAbortConstsRaw_nil hab
+        have hna := isAbort0Stmt_imp_abortNonZeroConst_none hab
+        have hraw : stmtColdAbortConstsRaw (.ite cond s1 .skip) = [] := by
+          simp [stmtColdAbortConstsRaw, hna, h0]
+        have hc := compileCR_farTotalWords_le ht fl hfl 0 hnl pfx cond lblId true (toString pfx ++ toString "_abort0stub") (by omega) hok.1.1
+        rw [hraw]; simp only [List.length_nil, Nat.mul_zero, Nat.add_zero]; omega
+      · cases hka : abortNonZeroConst? s1 with
+        | some k =>
+          have ⟨hs1Eq, _⟩ := eq_abortConst_of_abortNonZeroConst? hka
+          have hraw : stmtColdAbortConstsRaw (.ite cond s1 .skip) = [k] := by
+            simp [stmtColdAbortConstsRaw, hka]
+          have hbd : stmtBound32 tab.nres s1 = 14 := by rw [hs1Eq]; rfl
+          have hc := compileCR_farTotalWords_le ht fl hfl 0 hnl pfx cond lblId true (abortStubLabel pfx k) (by omega) hok.1.1
+          rw [hraw, hbd]; simp only [List.length_cons, List.length_nil]; omega
+        | none =>
+          have hraw : stmtColdAbortConstsRaw (.ite cond s1 .skip) = stmtColdAbortConstsRaw s1 := by
+            simp [stmtColdAbortConstsRaw, hka]
+          let endLbl := toString pfx ++ toString "_endif_" ++ toString lblId
+          let id1 := (compileCR tab fl 0 pfx (lblId + 1) cond false endLbl).2
+          have hc := compileCR_farTotalWords_le ht fl hfl 0 hnl pfx cond (lblId + 1) false endLbl (by omega) hok.1.1
+          have h1 := ih1 inLoop id1 brkLbl false p (by omega) hok.1.2
+          have he : farTotalWords [Asm.lbl endLbl] = 0 := rfl
+          dsimp only [endLbl, id1] at hc h1 he
+          rw [hraw]; simp only [farTotalWords_append]; omega
     by_cases hs1 : s1 = .skip
     · subst hs1
       have hce : compileSR tab fl pfx lblId brkLbl retLbl isTail (.ite cond .skip s2) =
           if isAbort0Stmt s2 then
             compileCR tab fl 0 pfx lblId cond false s!"{pfx}_abort0stub"
-          else
-            let endLbl := s!"{pfx}_endif_{lblId}"
-            let (cc, id1) := compileCR tab fl 0 pfx (lblId + 1) cond true endLbl
-            let (c2, id2) := compileSR tab fl pfx id1 brkLbl retLbl false s2
-            (cc ++ c2 ++ [Asm.lbl endLbl], id2) := by cases s2 with | skip => contradiction | _ => rfl
+          else match abortNonZeroConst? s2 with
+            | some k => compileCR tab fl 0 pfx lblId cond false (abortStubLabel pfx k)
+            | none =>
+              let endLbl := s!"{pfx}_endif_{lblId}"
+              let (cc, id1) := compileCR tab fl 0 pfx (lblId + 1) cond true endLbl
+              let (c2, id2) := compileSR tab fl pfx id1 brkLbl retLbl false s2
+              (cc ++ c2 ++ [Asm.lbl endLbl], id2) := by cases s2 with | skip => contradiction | _ => rfl
       rw [hce]
+      have hrawL := stmtColdAbortConstsRaw_ite_skip_l cond hs2
       split
-      · have hc := compileCR_farTotalWords_le ht fl hfl 0 hnl pfx cond lblId false s!"{pfx}_abort0stub" (by omega) hok.1.1
-        dsimp only [stmtBound32]; omega
-      · dsimp only
-        have hc := compileCR_farTotalWords_le ht fl hfl 0 hnl pfx cond (lblId + 1) true s!"{pfx}_endif_{lblId}" (by omega) hok.1.1
-        have h2 := ih2 inLoop (compileCR tab fl 0 pfx (lblId + 1) cond true s!"{pfx}_endif_{lblId}").2 brkLbl false p (by omega) hok.2
-        have he : farTotalWords [Asm.lbl s!"{pfx}_endif_{lblId}"] = 0 := rfl
-        simp only [farTotalWords_append, stmtBound32]; omega
+      · next hab =>
+        have h0 := isAbort0Stmt_imp_stmtColdAbortConstsRaw_nil hab
+        have hna := isAbort0Stmt_imp_abortNonZeroConst_none hab
+        have hraw : stmtColdAbortConstsRaw (.ite cond .skip s2) = [] := by
+          rw [hrawL, hna]; exact h0
+        have hc := compileCR_farTotalWords_le ht fl hfl 0 hnl pfx cond lblId false s!"{pfx}_abort0stub" (by omega) hok.1.1
+        rw [hraw]; simp only [stmtBound32, List.length_nil, Nat.mul_zero, Nat.add_zero]; omega
+      · cases hka : abortNonZeroConst? s2 with
+        | some k =>
+          have ⟨hs2Eq, _⟩ := eq_abortConst_of_abortNonZeroConst? hka
+          have hraw : stmtColdAbortConstsRaw (.ite cond .skip s2) = [k] := by
+            rw [hrawL, hka]
+          have hbd : stmtBound32 tab.nres s2 = 14 := by rw [hs2Eq]; rfl
+          have hc := compileCR_farTotalWords_le ht fl hfl 0 hnl pfx cond lblId false (abortStubLabel pfx k) (by omega) hok.1.1
+          rw [hraw]; dsimp only [stmtBound32]; rw [hbd]; simp only [List.length_cons, List.length_nil]; omega
+        | none =>
+          have hraw : stmtColdAbortConstsRaw (.ite cond .skip s2) = stmtColdAbortConstsRaw s2 := by
+            rw [hrawL, hka]
+          have hc := compileCR_farTotalWords_le ht fl hfl 0 hnl pfx cond (lblId + 1) true s!"{pfx}_endif_{lblId}" (by omega) hok.1.1
+          have h2 := ih2 inLoop (compileCR tab fl 0 pfx (lblId + 1) cond true s!"{pfx}_endif_{lblId}").2 brkLbl false p (by omega) hok.2
+          have he : farTotalWords [Asm.lbl s!"{pfx}_endif_{lblId}"] = 0 := rfl
+          rw [hraw]; simp only [farTotalWords_append, stmtBound32]; omega
     have hceGen : (compileSR tab fl pfx lblId brkLbl retLbl isTail (.ite cond s1 s2)).1 =
         (compileCR tab fl 0 pfx (lblId + 1) cond false (s!"{pfx}_else_{lblId}")).1 ++
         (compileSR tab fl pfx (compileCR tab fl 0 pfx (lblId + 1) cond false (s!"{pfx}_else_{lblId}")).2 brkLbl retLbl false s1).1 ++
@@ -2826,6 +2869,7 @@ private theorem compileSR_farTotalWords_le {tab : Tab} (ht : TabSmall32 tab)
         [Asm.lbl s!"{pfx}_endif_{lblId}"] := by
       cases s2 with | skip => contradiction | _ => cases s1 with | skip => contradiction | _ => rfl
     rw [hceGen]
+    have hrawGen := stmtColdAbortConstsRaw_ite_gen cond hs1 hs2
     have hc := compileCR_farTotalWords_le ht fl hfl 0 hnl pfx cond (lblId + 1) false s!"{pfx}_else_{lblId}" (by omega) hok.1.1
     have h1 := ih1 inLoop (compileCR tab fl 0 pfx (lblId + 1) cond false s!"{pfx}_else_{lblId}").2 brkLbl false p (by omega) hok.1.2
     have h2 := ih2 inLoop (compileSR tab fl pfx (compileCR tab fl 0 pfx (lblId + 1) cond false s!"{pfx}_else_{lblId}").2 brkLbl retLbl false s1).2 brkLbl isTail p (by omega) hok.2
@@ -2835,32 +2879,40 @@ private theorem compileSR_farTotalWords_le {tab : Tab} (ht : TabSmall32 tab)
       · exact Nat.zero_le 4
     have hel : farTotalWords [Asm.lbl s!"{pfx}_else_{lblId}"] = 0 := rfl
     have he : farTotalWords [Asm.lbl s!"{pfx}_endif_{lblId}"] = 0 := rfl
+    rw [hrawGen, List.length_append]
     simp only [farTotalWords_append, stmtBound32]; omega
   | «while» cond body ih =>
     intro _ lblId _ _ p htmp hok
     simp only [maxTempsStmt] at htmp
     simp only [stmtOkConst0B, Bool.and_eq_true] at hok
     let loopLbl := toString pfx ++ toString "_while_" ++ toString lblId
+    let condLbl := toString pfx ++ toString "_while_" ++ toString (lblId + 1)
     let endLbl := toString pfx ++ toString "_endw_" ++ toString lblId
-    let id1 := (compileCR tab fl 0 pfx (lblId + 1) cond false endLbl).2
-    have hc := compileCR_farTotalWords_le ht fl hfl 0 hnl pfx cond (lblId + 1) false endLbl (by omega) hok.1
-    have hb := ih true id1 (some endLbl) false p (by omega) hok.2
-    have h1 : farTotalWords [Asm.lbl loopLbl] = 0 := rfl
+    let id1 := (compileSR tab fl pfx (lblId + 2) (some endLbl) retLbl false body).2
+    have hb := ih true (lblId + 2) (some endLbl) false p (by omega) hok.2
+    have hc := compileCR_farTotalWords_le ht fl hfl 0 hnl pfx cond id1 true loopLbl (by omega) hok.1
+    have h1 : farTotalWords [Asm.j condLbl, Asm.lbl loopLbl] = 4 := rfl
     have h2 : farTotalWords [Asm.beq AbiReg.s0 AbiReg.zero exhaustedLabel,
-        Asm.addi AbiReg.s0 AbiReg.s0 (-1#12), Asm.j loopLbl, Asm.lbl endLbl] = 10 := rfl
-    dsimp only [loopLbl, endLbl, id1] at hc hb h1 h2
+        Asm.addi AbiReg.s0 AbiReg.s0 (-1#12), Asm.lbl condLbl] = 6 := rfl
+    have h3 : farTotalWords [Asm.lbl endLbl] = 0 := rfl
+    have hraw : stmtColdAbortConstsRaw (.while cond body) = stmtColdAbortConstsRaw body := rfl
+    rw [hraw]
+    dsimp only [loopLbl, condLbl, endLbl, id1] at hc hb h1 h2 h3
     simp only [compileSR, farTotalWords_append, stmtBound32]; omega
   | brk =>
     intro _ _ brkLbl _ _ _ _
+    simp only [stmtColdAbortConstsRaw, List.length_nil, Nat.mul_zero, Nat.add_zero]
     have hj : farTotalWords [Asm.j (brkLbl.getD retLbl)] = 4 := rfl
     dsimp only [compileSR, stmtBound32]; omega
   | ret es =>
     intro _ _ _ isTail _ htmp hok
+    simp only [stmtColdAbortConstsRaw, List.length_nil, Nat.mul_zero, Nat.add_zero]
     simp only [maxTempsStmt] at htmp
     simp only [stmtOkConst0B, Bool.and_eq_true, decide_eq_true_eq] at hok
     exact compileRetR_farTotalWords_le ht fl hfl hnl retLbl isTail es htmp hok.2
   | «call» xs f args =>
     intro _ _ _ _ _ htmp hok
+    simp only [stmtColdAbortConstsRaw, List.length_nil, Nat.mul_zero, Nat.add_zero]
     simp only [maxTempsStmt] at htmp
     simp only [stmtOkConst0B, Bool.and_eq_true] at hok
     have hargs := compileCallArgsR_farTotalWords_le ht fl hfl hnl args htmp hok.2
@@ -2873,6 +2925,7 @@ private theorem compileSR_farTotalWords_le {tab : Tab} (ht : TabSmall32 tab)
     simp only [compileSR, farTotalWords_append, stmtBound32]; omega
   | abort e =>
     intro _ _ _ _ _ htmp hok
+    simp only [stmtColdAbortConstsRaw, List.length_nil, Nat.mul_zero, Nat.add_zero]
     simp only [maxTempsStmt] at htmp
     simp only [stmtOkConst0B] at hok
     dsimp only [compileSR, stmtBound32]
@@ -2885,6 +2938,7 @@ private theorem compileSR_farTotalWords_le {tab : Tab} (ht : TabSmall32 tab)
       simp only [farTotalWords_append]; omega
   | copy64 d di src si n =>
     intro _ lblId _ _ _ htmp hok
+    simp only [stmtColdAbortConstsRaw, List.length_nil, Nat.mul_zero, Nat.add_zero]
     simp only [maxTempsStmt] at htmp
     simp only [stmtOkConst0B, Bool.and_eq_true] at hok
     have hts0 := tempSlotOff_32 hfl hnl (by omega : 0 < 200000)
@@ -2967,6 +3021,7 @@ private theorem compileSR_farTotalWords_le {tab : Tab} (ht : TabSmall32 tab)
     rw [hm6 _ _]; omega
   | copy8w d di src si n =>
     intro _ lblId _ _ _ htmp hok
+    simp only [stmtColdAbortConstsRaw, List.length_nil, Nat.mul_zero, Nat.add_zero]
     simp only [maxTempsStmt] at htmp
     simp only [stmtOkConst0B, Bool.and_eq_true] at hok
     have hts0 := tempSlotOff_32 hfl hnl (by omega : 0 < 200000)
@@ -3033,6 +3088,7 @@ private theorem compileSR_farTotalWords_le {tab : Tab} (ht : TabSmall32 tab)
       omega
   | scan8 x src i e c =>
     intro _ lblId _ _ _ htmp hok
+    simp only [stmtColdAbortConstsRaw, List.length_nil, Nat.mul_zero, Nat.add_zero]
     simp only [maxTempsStmt] at htmp
     simp only [stmtOkConst0B, Bool.and_eq_true, decide_eq_true_eq] at hok
     have hslot := varSlotOff_32 hfl hnl x
@@ -3131,6 +3187,7 @@ theorem compileFn_farTotalWords_le {tab : Tab} (ht : TabSmall32 tab)
   let hasErr := hasBranchTo errLabel prologue || hasBranchTo errLabel bodyCode
   let hasExh := hasBranchTo exhaustedLabel bodyCode
   let hasAb0 := stmtHasAbort0 fd.body
+  let abConsts := stmtColdAbortConsts fd.body
   let needRetarget := hasErr || hasExh
   let rt := retargetBranchItem errLabel (toString (fnLabel f) ++ toString "_errstub") exhaustedLabel
     (if hasExh then some (toString (fnLabel f) ++ toString "_exhstub") else none)
@@ -3197,7 +3254,8 @@ theorem compileFn_farTotalWords_le {tab : Tab} (ht : TabSmall32 tab)
         [Asm.lbl (toString (fnLabel f) ++ toString "_errstub"), Asm.j errLabel] else []) ++
      (if hasBranchTo exhaustedLabel (compileSR tab fl (fnLabel f) 0 none (toString (fnLabel f) ++ toString "_epilogue") (!stmtMayFallthrough fd.body) fd.body).1 then
         [Asm.lbl (toString (fnLabel f) ++ toString "_exhstub"), Asm.j exhaustedLabel] else []) ++
-     (if hasAb0 then [Asm.lbl (toString (fnLabel f) ++ toString "_abort0stub"), Asm.addi AbiReg.a0 AbiReg.zero 0#12, Asm.j abortLabel] else []))) ≤ _
+     (if hasAb0 then [Asm.lbl (toString (fnLabel f) ++ toString "_abort0stub"), Asm.addi AbiReg.a0 AbiReg.zero 0#12, Asm.j abortLabel] else []) ++
+     coldAbortStubs (fnLabel f) abConsts)) ≤ _
   rw [hcb]
   change farTotalWords (
     (if needRetarget then prologue.map rt ++ bodyCode.map rt else prologue ++ bodyCode) ++
@@ -3206,9 +3264,11 @@ theorem compileFn_farTotalWords_le {tab : Tab} (ht : TabSmall32 tab)
     ([Asm.lbl (toString (fnLabel f) ++ toString "_epilogue")] ++ framePopItems fl ++ [Asm.ret]) ++
     ((if needRetarget then [Asm.lbl (toString (fnLabel f) ++ toString "_errstub"), Asm.j errLabel] else []) ++
      (if hasExh then [Asm.lbl (toString (fnLabel f) ++ toString "_exhstub"), Asm.j exhaustedLabel] else []) ++
-     (if hasAb0 then [Asm.lbl (toString (fnLabel f) ++ toString "_abort0stub"), Asm.addi AbiReg.a0 AbiReg.zero 0#12, Asm.j abortLabel] else []))) ≤ _
+     (if hasAb0 then [Asm.lbl (toString (fnLabel f) ++ toString "_abort0stub"), Asm.addi AbiReg.a0 AbiReg.zero 0#12, Asm.j abortLabel] else []) ++
+     coldAbortStubs (fnLabel f) abConsts)) ≤ _
   simp only [farTotalWords_append]
-  have hmain : farTotalWords (if needRetarget = true then prologue.map rt ++ bodyCode.map rt else prologue ++ bodyCode) ≤
+  have hmain : farTotalWords (if needRetarget = true then prologue.map rt ++ bodyCode.map rt else prologue ++ bodyCode) +
+      14 * (stmtColdAbortConstsRaw fd.body).length ≤
       28 + 12 * fd.nparams + 6 * (numLocalsFn fd - fd.nparams) + stmtBound32 tab.nres fd.body := by
     split
     · rw [farTotalWords_append, hfw_rt, hfw_rt]; omega
@@ -3228,6 +3288,10 @@ theorem compileFn_farTotalWords_le {tab : Tab} (ht : TabSmall32 tab)
     split
     · exact Nat.le_refl 5
     · exact Nat.zero_le 5
+  have hstAbK : farTotalWords (coldAbortStubs (fnLabel f) abConsts) ≤
+      14 * (stmtColdAbortConstsRaw fd.body).length :=
+    Nat.le_trans (coldAbortStubs_farTotalWords_le _ _)
+      (Nat.mul_le_mul_left 14 (dedupWords_length_le _))
   have hz0 : ∀ l, farTotalWords [Asm.lbl l] = 0 := fun _ => rfl
   have he2 : farTotalWords [Asm.ret] = 1 := rfl
   rw [hz0 _, hz0 _, he2]

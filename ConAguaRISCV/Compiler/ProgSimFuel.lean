@@ -1013,6 +1013,12 @@ theorem execBRel_while_body (b : Nat) (c : Cond) (body : Stmt) :
     execBRel (b, body) (b, .while c body) :=
   Prod.Lex.right _ (by simp; omega)
 
+theorem execBRel_while_body_le {b' b : Nat} (hle : b' ≤ b) (c : Cond) (body : Stmt) :
+    execBRel (b', body) (b, .while c body) := by
+  rcases Nat.lt_or_eq_of_le hle with hlt | rfl
+  · exact Prod.Lex.left _ _ hlt
+  · exact execBRel_while_body b' c body
+
 theorem execBRel_while_next {b1' b : Nat} (hlt : b1' < b) (c : Cond) (body : Stmt) :
     execBRel (b1', .while c body) (b, .while c body) :=
   Prod.Lex.left _ _ hlt

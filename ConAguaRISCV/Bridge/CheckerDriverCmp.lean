@@ -1279,7 +1279,7 @@ theorem linkedCmpRom_accept_twinComparesAccepts (img : LinkedCmpImage)
       hRetOut hrun hret ha0Out ha1Out)
 
 /-- End-to-end semantic soundness (`ChallengeHasModel`): an accepting RV64 execution of
-    `img.rom` implies the challenge stream parses cleanly and has a `ConLeche.Model V`
+    `img.rom` implies the challenge stream parses cleanly and has a `ConLeche.IsModel V`
     over any ZF/CZF universe `V`. -/
 theorem linkedCmpRom_accept_model.{w_u} (V : Type w_u) [ConLeche.SetTheory V]
     (img : LinkedCmpImage)
@@ -1322,10 +1322,9 @@ theorem linkedCmpRom_accept_model.{w_u} (V : Type w_u) [ConLeche.SetTheory V]
     (hret : finalSt.pc = (initSt.getReg AbiReg.ra &&& ~~~1#64))
     (ha0Out : finalSt.getReg AbiReg.a0 = acceptWord.toBitVec)
     (ha1Out : finalSt.getReg AbiReg.a1 = 0#64) :
-    ∃ (rcC : ConLeche.Frontend.ParseResultD) (preC : ConLeche.Frontend.PreludeIx),
+    ∃ (rcC : ConLeche.Frontend.ParseResultD),
       ConLeche.Frontend.parseChunks [chalBytes] = .ok rcC ∧
-      Nonempty (ConLeche.Model V (ConLeche.streamEnv
-        ((ConLeche.Frontend.preparePrelude preC rcC.decls).toList.map ConLeche.Cached.sideRecord))) :=
+      ∃ model, ConLeche.IsModel V model (· ∈ ConLeche.constantsOf rcC.decls.toList) :=
   checkerProgMini_cmpSeq_model V (fun _ => abiWords) (fun _ => by simp [abiWords])
     (fun _ _ => ⟨rfl, rfl⟩) chalBytes solBytes pins hPlat (Nat.sub_le abiFuel 1)
     (linkedCmpRom_accept_cmpAccSSz img hPlat initSt hpc0 ha0 ha1 ha2 ha3 ha4 ha6 ha7 hchal64 hsol64 hpins64
@@ -1548,7 +1547,7 @@ theorem checkerCmpRom_accept_twinComparesAccepts
       hRetOut hrun hret ha0Out ha1Out)
 
 /-- End-to-end semantic soundness (`ChallengeHasModel`): an accepting RV64 execution of
-    `checkerRom` implies the challenge stream parses cleanly and has a `ConLeche.Model V`
+    `checkerRom` implies the challenge stream parses cleanly and has a `ConLeche.IsModel V`
     over any ZF/CZF universe `V`. -/
 theorem checkerCmpRom_accept_model.{w_u} (V : Type w_u) [ConLeche.SetTheory V]
     (hPlat : System.Platform.numBits = 64)
@@ -1590,10 +1589,9 @@ theorem checkerCmpRom_accept_model.{w_u} (V : Type w_u) [ConLeche.SetTheory V]
     (hret : finalSt.pc = (initSt.getReg AbiReg.ra &&& ~~~1#64))
     (ha0Out : finalSt.getReg AbiReg.a0 = acceptWord.toBitVec)
     (ha1Out : finalSt.getReg AbiReg.a1 = 0#64) :
-    ∃ (rcC : ConLeche.Frontend.ParseResultD) (preC : ConLeche.Frontend.PreludeIx),
+    ∃ (rcC : ConLeche.Frontend.ParseResultD),
       ConLeche.Frontend.parseChunks [chalBytes] = .ok rcC ∧
-      Nonempty (ConLeche.Model V (ConLeche.streamEnv
-        ((ConLeche.Frontend.preparePrelude preC rcC.decls).toList.map ConLeche.Cached.sideRecord))) :=
+      ∃ model, ConLeche.IsModel V model (· ∈ ConLeche.constantsOf rcC.decls.toList) :=
   checkerProgMini_cmpSeq_model V (fun _ => abiWords) (fun _ => by simp [abiWords])
     (fun _ _ => ⟨rfl, rfl⟩) chalBytes solBytes pins hPlat (Nat.sub_le abiFuel 1)
     (checkerCmpRom_accept_cmpAccSSz hPlat initSt hpc0 ha0 ha1 ha2 ha3 ha4 ha6 ha7 hchal64 hsol64 hpins64

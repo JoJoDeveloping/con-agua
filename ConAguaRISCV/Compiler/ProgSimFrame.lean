@@ -2450,6 +2450,67 @@ theorem abort0Stub_sim {lkm : LinkModel} (env : CodeEnvGen lkm) (pfx : String)
   exact ⟨1 + kJ, r', by rw [run_add, hrun1]; exact hrunJ, hpcJ,
     (hothJ AbiReg.a0 (by decide)).trans ha0Val, htr1.trans hpresJ.toTramp, hmemJ.trans hmem1⟩
 
+/-- Cold abort-`k` stub specification: `abortStubLabel pfx k` is linked to
+    `li a0 k.toBitVec; j abortLabel`, reaching `env.abortTarget` with `a0 = k.toBitVec` and `PreservedTramp`. -/
+def AbortKStubOk {lkm : LinkModel} (env : CodeEnvGen lkm) (pfx : String) (k : _root_.L.Word) : Prop :=
+  ∃ abPc, lookupLabel env.labels (abortStubLabel pfx k) = some abPc ∧
+    ∀ stA : State, stA.pc = BitVec.ofNat 64 (4 * abPc) →
+      ∃ n r', RV64.run env.rom n stA = .cont r' ∧
+        r'.pc = BitVec.ofNat 64 (4 * env.abortTarget) ∧
+        r'.getReg AbiReg.a0 = k.toBitVec ∧
+        PreservedTramp stA r' ∧
+        r'.mem = stA.mem
+
+theorem abortKStub_sim {lkm : LinkModel} (env : CodeEnvGen lkm) (pfx : String) (k : _root_.L.Word)
+    (preAb postAb : List AsmItem)
+    (hlink : lkm.linkSpec (preAb ++
+      ([Asm.lbl (abortStubLabel pfx k)] ++ li AbiReg.a0 k.toBitVec ++ [Asm.j abortLabel]) ++ postAb) =
+      .ok (env.code, env.labels)) :
+    AbortKStubOk env pfx k := by
+  have habLbl : lookupLabel env.labels (abortStubLabel pfx k) = some (lkm.totalSize preAb) :=
+    linkResolved_lbl_lm lkm preAb (abortStubLabel pfx k) _ (by simpa [List.append_assoc] using hlink)
+  refine ⟨lkm.totalSize preAb, habLbl, fun stA hpcA => ?_⟩
+  let pre1 := preAb ++ [Asm.lbl (abortStubLabel pfx k)]
+  have hpc1 : stA.pc = BitVec.ofNat 64 (4 * lkm.totalSize pre1) := by
+    rw [hpcA]; simp only [pre1, lkm.totalSize_append, Asm.lbl, lkm.totalSize_label, Nat.add_zero]
+  have hlink1 : lkm.linkSpec (pre1 ++ li AbiReg.a0 k.toBitVec ++ ([Asm.j abortLabel] ++ postAb)) =
+      .ok (env.code, env.labels) := by simpa [pre1, List.append_assoc] using hlink
+  have h64_1 : 4 * (lkm.totalSize pre1 + lkm.totalSize (li AbiReg.a0 k.toBitVec)) < 2 ^ 64 :=
+    linkResolved_sub_pc64 env pre1 (li AbiReg.a0 k.toBitVec) _ hlink1
+  obtain ⟨st1, hrun1, hoth1, ha0_1, hmem1, hpc1'⟩ :=
+    li_correct_lm lkm env.hrom pre1 ([Asm.j abortLabel] ++ postAb) AbiReg.a0 (by decide) k.toBitVec
+      hlink1 h64_1 stA hpc1
+  let pre2 := pre1 ++ li AbiReg.a0 k.toBitVec
+  have hlink2 : lkm.linkSpec (pre2 ++ [Asm.j abortLabel] ++ postAb) = .ok (env.code, env.labels) := by
+    simpa [pre2, List.append_assoc] using hlink1
+  have hpc2 : st1.pc = BitVec.ofNat 64 (4 * lkm.totalSize pre2) := by
+    rw [hpc1']; simp only [pre2, lkm.totalSize_append]
+  have h64J : 4 * (lkm.totalSize pre2 + lkm.itemSize (.j abortLabel)) < 2 ^ 64 := by
+    simpa [Asm.j, lkm.totalSize_singleton] using linkResolved_sub_pc64 env pre2 [Asm.j abortLabel] postAb hlink2
+  obtain ⟨kJ, r', hrunJ, hpcJ, hothJ, hpresJ, hmemJ⟩ :=
+    prog_step_j env pre2 postAb abortLabel env.abortTarget env.habortLbl hlink2 h64J st1 hpc2
+  have htr1 : PreservedTramp stA st1 := ⟨hoth1 _ (by decide), hoth1 _ (by decide)⟩
+  exact ⟨lkm.totalSize (li AbiReg.a0 k.toBitVec) + kJ, r', by rw [run_add, hrun1]; exact hrunJ, hpcJ,
+    (hothJ AbiReg.a0 (by decide)).trans ha0_1, htr1.trans hpresJ.toTramp, hmemJ.trans hmem1⟩
+
+theorem coldAbortStubs_sim {lkm : LinkModel} (env : CodeEnvGen lkm) (pfx : String)
+    (ks : List _root_.L.Word) (pre post : List AsmItem)
+    (hlink : lkm.linkSpec (pre ++ coldAbortStubs pfx ks ++ post) = .ok (env.code, env.labels)) :
+    ∀ k ∈ ks, AbortKStubOk env pfx k := by
+  induction ks generalizing pre post with
+  | nil => intro k hk; cases hk
+  | cons a rest ih =>
+    intro k hk
+    have hflat : coldAbortStubs pfx (a :: rest) =
+        ([Asm.lbl (abortStubLabel pfx a)] ++ li AbiReg.a0 a.toBitVec ++ [Asm.j abortLabel]) ++
+        coldAbortStubs pfx rest := rfl
+    rw [hflat] at hlink
+    rcases List.mem_cons.mp hk with rfl | hrest
+    · exact abortKStub_sim env pfx k pre (coldAbortStubs pfx rest ++ post)
+        (by simpa [List.append_assoc] using hlink)
+    · exact ih (pre ++ ([Asm.lbl (abortStubLabel pfx a)] ++ li AbiReg.a0 a.toBitVec ++ [Asm.j abortLabel])) post
+        (by simpa [List.append_assoc] using hlink) k hrest
+
 theorem eq_abort0_of_isAbort0Stmt {s : Stmt} (h : isAbort0Stmt s = true) :
     s = .abort (.const 0) := by
   unfold isAbort0Stmt at h

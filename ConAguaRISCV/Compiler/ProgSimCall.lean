@@ -470,9 +470,27 @@ private theorem compileSR_ite_skip_l_abort0 (tab : Tab) (fl : FrameLayout) (pfx 
     (compileSR tab fl pfx lblId brkLbl retLbl isTail (.ite c .skip (.abort (.const 0)))).1 =
       (compileCR tab fl 0 pfx lblId c false s!"{pfx}_abort0stub").1 := rfl
 
+private theorem compileSR_ite_skip_l_abortK (tab : Tab) (fl : FrameLayout) (pfx : String) (lblId : Nat)
+    (brkLbl : Option String) (retLbl : String) (isTail : Bool) (c : _root_.L.Cond) (s2 : _root_.L.Stmt)
+    (hs2 : s2 ≠ .skip) (hab0 : isAbort0Stmt s2 = false) {k : _root_.L.Word} (habK : abortNonZeroConst? s2 = some k) :
+    (compileSR tab fl pfx lblId brkLbl retLbl isTail (.ite c .skip s2)).1 =
+      (compileCR tab fl 0 pfx lblId c false (abortStubLabel pfx k)).1 := by
+  cases s2 with
+  | skip => exact absurd rfl hs2
+  | _ => simp [compileSR, hab0, habK]
+
+private theorem stmtColdAbortConstsRaw_ite_skip_l (c : _root_.L.Cond) (s2 : _root_.L.Stmt) (hs2 : s2 ≠ .skip) :
+    stmtColdAbortConstsRaw (.ite c .skip s2) =
+      match abortNonZeroConst? s2 with
+      | some k => [k]
+      | none => stmtColdAbortConstsRaw s2 := by
+  cases s2 with
+  | skip => exact absurd rfl hs2
+  | _ => rfl
+
 private theorem compileSR_ite_skip_l (tab : Tab) (fl : FrameLayout) (pfx : String) (lblId : Nat)
     (brkLbl : Option String) (retLbl : String) (isTail : Bool) (c : _root_.L.Cond) (s2 : _root_.L.Stmt)
-    (hs2 : s2 ≠ .skip) (hab2 : isAbort0Stmt s2 = false) :
+    (hs2 : s2 ≠ .skip) (hab2 : isAbort0Stmt s2 = false) (hab2K : abortNonZeroConst? s2 = none) :
     (compileSR tab fl pfx lblId brkLbl retLbl isTail (.ite c .skip s2)).1 =
       let endLbl := s!"{pfx}_endif_{lblId}"
       let rC := compileCR tab fl 0 pfx (lblId + 1) c true endLbl
@@ -480,7 +498,7 @@ private theorem compileSR_ite_skip_l (tab : Tab) (fl : FrameLayout) (pfx : Strin
       rC.1 ++ r2.1 ++ [Asm.lbl endLbl] := by
   cases s2 with
   | skip => exact absurd rfl hs2
-  | _ => simp [compileSR, hab2]
+  | _ => simp [compileSR, hab2, hab2K]
 
 private theorem compileSR_ite_general (tab : Tab) (fl : FrameLayout) (pfx : String) (lblId : Nat)
     (brkLbl : Option String) (retLbl : String) (isTail : Bool) (c : _root_.L.Cond) (s1 s2 : _root_.L.Stmt)
@@ -545,6 +563,7 @@ private theorem prog_ite_step_sim {lkm : LinkModel} (env : CodeEnvGen lkm) (L : 
     (hTmp : max (usedTempsCond c) (max (usedTempsStmtR fl.isLeaf fl.alloc s1) (usedTempsStmtR fl.isLeaf fl.alloc s2)) ≤ fl.usedTemps)
     (hLeaf : fl.isLeaf = true → stmtHasCall (.ite c s1 s2) = false)
     (habort0 : stmtHasAbort0 (.ite c s1 s2) = true → Abort0StubOk env pfx)
+    (habortK : ∀ k ∈ stmtColdAbortConstsRaw (.ite c s1 s2), AbortKStubOk env pfx k)
     (_hb64 : b < 2 ^ 64) (hal : isAligned sp 8 = true)
     (hlim : L.stackLimit.toNat + stackNeedB p b (.ite c s1 s2) { mem := lm, loc := loc } ≤ sp.toNat)
     (htop : sp.toNat + 8 * fl.frameSlots ≤ L.stackTop.toNat)
@@ -653,59 +672,103 @@ private theorem prog_ite_step_sim {lkm : LinkModel} (env : CodeEnvGen lkm) (L : 
           exact ⟨kc, st1, hrunC, hpc1, hpresC.toFrameNoS0_all, hpresC.abi.s0.trans hs0, Nat.le_refl b,
             hm1, hf1'.toLive hs2Ag, hpmC, hhdr1⟩
     · have hab1F : isAbort0Stmt s1 = false := Bool.eq_false_iff.mpr hab1
-      let endLbl := s!"{pfx}_endif_{lblId}"
-      let rC := compileCR env.tab fl 0 pfx (lblId + 1) c false endLbl
-      let r1 := compileSR env.tab fl pfx rC.2 brkLbl retLbl false s1
-      have hcodeEq : (compileSR env.tab fl pfx lblId brkLbl retLbl isTail (.ite c s1 .skip)).1 =
-          rC.1 ++ r1.1 ++ [Asm.lbl endLbl] := by
-        simp [compileSR, hab1F, rC, r1, endLbl]
-      have htwEq : lkm.totalSize (compileSR env.tab fl pfx lblId brkLbl retLbl isTail (.ite c s1 .skip)).1 =
-          lkm.totalSize (rC.1 ++ r1.1) := by
-        simp only [hcodeEq, lkm.totalSize_append, Asm.lbl, lkm.totalSize_label, Nat.add_zero]
-      rw [hcodeEq] at hlink
-      have hendLbl : lookupLabel env.labels endLbl = some (lkm.totalSize (pre ++ rC.1 ++ r1.1)) :=
-        linkResolved_lbl_lm lkm _ endLbl _ (by simpa [List.append_assoc] using hlink)
-      have hlinkC : lkm.linkSpec (pre ++ rC.1 ++ (r1.1 ++ [Asm.lbl endLbl] ++ post)) =
-          .ok (env.code, env.labels) := by simpa [List.append_assoc] using hlink
-      have hcond := reg_evalCond_sim env L fl hfl lm loc' hal (by omega) htop c pre _ 0 pfx (lblId + 1) false endLbl _
-        hcOk hVfC (by omega) hendLbl hlinkC (linkResolved_sub_pc64 env pre rC.1 _ hlinkC) st hpc hgp ht5 hsp hm hf'
-      cases hce : _root_.L.evalC c { mem := lm, loc := loc' } with
-      | error err =>
-        have herr := evalC_err_eq_oob c { mem := lm, loc := loc' } hce
-        subst herr; rw [hce] at hcond; rw [execB_ite, evalC_congr_eq_err hcAg hce]
-        obtain ⟨k, r', hrun, hpc', hpres, hout⟩ := hcond
-        exact stmtOutcomeR_of_err_oob htop ⟨k, r', hrun, hpc', hpres.abi,
-          ProgMemOutside.of_memEqOutside (fnWriteMaskR_of_tempSpanR L (by omega) htop (Nat.zero_le _)) hout⟩
-      | ok rc =>
-        rcases rc with ⟨bval, stc⟩
-        have hce0 := evalC_congr_eq_ok hcAg hce
-        rw [hce] at hcond
-        obtain ⟨kc, st1, hrunC, hpc1, hpresC, houtC⟩ := hcond
-        have hm1 := ProgMemRel.of_tempSpanR (by omega) htop (Nat.zero_le _) houtC hm
-        have hf1' := ProgFrameOkR.of_preserved_temp hfl hframeValid (Nat.zero_le _) (hpresC.mono (fun _ h => False.elim h)) houtC hf'
-        have hpmC : ProgMemOutside (FnWriteMaskR L fl sp) st.mem st1.mem :=
-          ProgMemOutside.of_memEqOutside (fnWriteMaskR_of_tempSpanR L (by omega) htop (Nat.zero_le _)) houtC
-        have hhdr1 : TabHeaderOk L st1.mem := hhdr.of_fnWriteMaskR L hpmC
-        have hlimIte := stackNeedB_ite p b c s1 .skip { mem := lm, loc := loc }
-        rw [hce0] at hlimIte
-        cases bval with
-        | false =>
-          simp at hpc1; rw [execB_ite, hce0]; simp only [execB_skip]
-          have hpcFin : st1.pc = BitVec.ofNat 64 (4 * (lkm.totalSize pre + lkm.totalSize (compileSR env.tab fl pfx lblId brkLbl retLbl isTail (.ite c s1 .skip)).1)) := by
-            rw [hpc1, htwEq]; simp only [lkm.totalSize_append]
-          exact ⟨kc, st1, hrunC, hpcFin, hpresC.toFrameNoS0_all, hpresC.abi.s0.trans hs0, Nat.le_refl b,
-            hm1, hf1'.toLive hs2Ag, hpmC, hhdr1⟩
-        | true =>
-          simp at hpc1; rw [execB_ite, hce0]; dsimp only
-          have hlink1 : lkm.linkSpec ((pre ++ rC.1) ++ r1.1 ++ ([Asm.lbl endLbl] ++ post)) =
-              .ok (env.code, env.labels) := by simpa [List.append_assoc] using hlink
-          have hres1 := ih1 rC.2 false (pre ++ rC.1) _ st1 hs1Ok hs1Args (by omega) hLeaf1
-            (by rw [hlimIte] at hlim; exact hlim) (fun h => by cases h)
-            hlink1 (by simpa [lkm.totalSize_append] using hpc1)
-            (hpresC.abi.gp.trans hgp) (ht5.of_preserved hpresC) (hpresC.abi.sp.trans hsp) (hpresC.abi.s0.trans hs0) hm1 (hf1'.toLive hs1Ag) hhdr1
-            (htco.of_step L hfl (by omega) htop hpresC.toFrameNoS0_all hpmC)
-          exact hres1.prepend hfl htop kc hrunC hpresC.toFrameNoS0_all hpmC (Nat.le_refl b)
-            (by rw [htwEq]; dsimp only [r1, rC]; simp only [lkm.totalSize_append, Nat.add_assoc])
+      cases hab1K : abortNonZeroConst? s1 with
+      | some k =>
+        obtain ⟨hs1Eq, _⟩ := eq_abortConst_of_abortNonZeroConst? hab1K
+        have hkMem : k ∈ stmtColdAbortConstsRaw (.ite c s1 .skip) := by
+          simp [stmtColdAbortConstsRaw, hab1K]
+        obtain ⟨abPc, habLbl, hstub⟩ := habortK k hkMem
+        have hcodeEq : (compileSR env.tab fl pfx lblId brkLbl retLbl isTail (.ite c s1 .skip)).1 =
+            (compileCR env.tab fl 0 pfx lblId c true (abortStubLabel pfx k)).1 := by
+          simp [compileSR, hab1F, hab1K]
+        rw [hcodeEq] at hlink ⊢
+        have hcond := reg_evalCond_sim env L fl hfl lm loc' hal (by omega) htop c pre post 0 pfx lblId true
+          (abortStubLabel pfx k) abPc hcOk hVfC (by omega) habLbl hlink
+          (linkResolved_sub_pc64 env pre _ post hlink) st hpc hgp ht5 hsp hm hf'
+        cases hce : _root_.L.evalC c { mem := lm, loc := loc' } with
+        | error err =>
+          have herr := evalC_err_eq_oob c { mem := lm, loc := loc' } hce
+          subst herr; rw [hce] at hcond; rw [execB_ite, evalC_congr_eq_err hcAg hce]
+          obtain ⟨k1, r', hrun, hpc', hpres, hout⟩ := hcond
+          exact stmtOutcomeR_of_err_oob htop ⟨k1, r', hrun, hpc', hpres.abi,
+            ProgMemOutside.of_memEqOutside (fnWriteMaskR_of_tempSpanR L (by omega) htop (Nat.zero_le _)) hout⟩
+        | ok rc =>
+          rcases rc with ⟨bval, stc⟩
+          have hce0 := evalC_congr_eq_ok hcAg hce
+          rw [hce] at hcond
+          obtain ⟨kc, st1, hrunC, hpc1, hpresC, houtC⟩ := hcond
+          have hm1 := ProgMemRel.of_tempSpanR (by omega) htop (Nat.zero_le _) houtC hm
+          have hf1' := ProgFrameOkR.of_preserved_temp hfl hframeValid (Nat.zero_le _) (hpresC.mono (fun _ h => False.elim h)) houtC hf'
+          have hpmC : ProgMemOutside (FnWriteMaskR L fl sp) st.mem st1.mem :=
+            ProgMemOutside.of_memEqOutside (fnWriteMaskR_of_tempSpanR L (by omega) htop (Nat.zero_le _)) houtC
+          have hhdr1 : TabHeaderOk L st1.mem := hhdr.of_fnWriteMaskR L hpmC
+          cases bval with
+          | true =>
+            simp only [beq_self_eq_true, ↓reduceIte] at hpc1
+            obtain ⟨kA, rA, hrunA, hpcA, ha0A, hpresA, hmemA⟩ := hstub st1 hpc1
+            rw [hs1Eq, execB_ite, hce0]; dsimp only; rw [execB_abort]
+            exact ⟨kc + kA, rA, by rw [run_add, hrunC]; exact hrunA, hpcA, ha0A, hpresC.abi.toTramp.trans hpresA,
+              ProgMemOutside.mono (fnWriteMaskR_sub_callWriteMask L (Nat.le_of_eq (callerSp_toNat_eq L htop).symm))
+                (by rw [hmemA]; exact hpmC)⟩
+          | false =>
+            simp only [Bool.false_beq, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hpc1
+            rw [execB_ite, hce0]; simp only [execB_skip]
+            exact ⟨kc, st1, hrunC, hpc1, hpresC.toFrameNoS0_all, hpresC.abi.s0.trans hs0, Nat.le_refl b,
+              hm1, hf1'.toLive hs2Ag, hpmC, hhdr1⟩
+      | none =>
+        let endLbl := s!"{pfx}_endif_{lblId}"
+        let rC := compileCR env.tab fl 0 pfx (lblId + 1) c false endLbl
+        let r1 := compileSR env.tab fl pfx rC.2 brkLbl retLbl false s1
+        have hcodeEq : (compileSR env.tab fl pfx lblId brkLbl retLbl isTail (.ite c s1 .skip)).1 =
+            rC.1 ++ r1.1 ++ [Asm.lbl endLbl] := by
+          simp [compileSR, hab1F, hab1K, rC, r1, endLbl]
+        have htwEq : lkm.totalSize (compileSR env.tab fl pfx lblId brkLbl retLbl isTail (.ite c s1 .skip)).1 =
+            lkm.totalSize (rC.1 ++ r1.1) := by
+          simp only [hcodeEq, lkm.totalSize_append, Asm.lbl, lkm.totalSize_label, Nat.add_zero]
+        rw [hcodeEq] at hlink
+        have hendLbl : lookupLabel env.labels endLbl = some (lkm.totalSize (pre ++ rC.1 ++ r1.1)) :=
+          linkResolved_lbl_lm lkm _ endLbl _ (by simpa [List.append_assoc] using hlink)
+        have hlinkC : lkm.linkSpec (pre ++ rC.1 ++ (r1.1 ++ [Asm.lbl endLbl] ++ post)) =
+            .ok (env.code, env.labels) := by simpa [List.append_assoc] using hlink
+        have hcond := reg_evalCond_sim env L fl hfl lm loc' hal (by omega) htop c pre _ 0 pfx (lblId + 1) false endLbl _
+          hcOk hVfC (by omega) hendLbl hlinkC (linkResolved_sub_pc64 env pre rC.1 _ hlinkC) st hpc hgp ht5 hsp hm hf'
+        cases hce : _root_.L.evalC c { mem := lm, loc := loc' } with
+        | error err =>
+          have herr := evalC_err_eq_oob c { mem := lm, loc := loc' } hce
+          subst herr; rw [hce] at hcond; rw [execB_ite, evalC_congr_eq_err hcAg hce]
+          obtain ⟨k, r', hrun, hpc', hpres, hout⟩ := hcond
+          exact stmtOutcomeR_of_err_oob htop ⟨k, r', hrun, hpc', hpres.abi,
+            ProgMemOutside.of_memEqOutside (fnWriteMaskR_of_tempSpanR L (by omega) htop (Nat.zero_le _)) hout⟩
+        | ok rc =>
+          rcases rc with ⟨bval, stc⟩
+          have hce0 := evalC_congr_eq_ok hcAg hce
+          rw [hce] at hcond
+          obtain ⟨kc, st1, hrunC, hpc1, hpresC, houtC⟩ := hcond
+          have hm1 := ProgMemRel.of_tempSpanR (by omega) htop (Nat.zero_le _) houtC hm
+          have hf1' := ProgFrameOkR.of_preserved_temp hfl hframeValid (Nat.zero_le _) (hpresC.mono (fun _ h => False.elim h)) houtC hf'
+          have hpmC : ProgMemOutside (FnWriteMaskR L fl sp) st.mem st1.mem :=
+            ProgMemOutside.of_memEqOutside (fnWriteMaskR_of_tempSpanR L (by omega) htop (Nat.zero_le _)) houtC
+          have hhdr1 : TabHeaderOk L st1.mem := hhdr.of_fnWriteMaskR L hpmC
+          have hlimIte := stackNeedB_ite p b c s1 .skip { mem := lm, loc := loc }
+          rw [hce0] at hlimIte
+          cases bval with
+          | false =>
+            simp at hpc1; rw [execB_ite, hce0]; simp only [execB_skip]
+            have hpcFin : st1.pc = BitVec.ofNat 64 (4 * (lkm.totalSize pre + lkm.totalSize (compileSR env.tab fl pfx lblId brkLbl retLbl isTail (.ite c s1 .skip)).1)) := by
+              rw [hpc1, htwEq]; simp only [lkm.totalSize_append]
+            exact ⟨kc, st1, hrunC, hpcFin, hpresC.toFrameNoS0_all, hpresC.abi.s0.trans hs0, Nat.le_refl b,
+              hm1, hf1'.toLive hs2Ag, hpmC, hhdr1⟩
+          | true =>
+            simp at hpc1; rw [execB_ite, hce0]; dsimp only
+            have hlink1 : lkm.linkSpec ((pre ++ rC.1) ++ r1.1 ++ ([Asm.lbl endLbl] ++ post)) =
+                .ok (env.code, env.labels) := by simpa [List.append_assoc] using hlink
+            have hres1 := ih1 rC.2 false (pre ++ rC.1) _ st1 hs1Ok hs1Args (by omega) hLeaf1
+              (by rw [hlimIte] at hlim; exact hlim) (fun h => by cases h)
+              hlink1 (by simpa [lkm.totalSize_append] using hpc1)
+              (hpresC.abi.gp.trans hgp) (ht5.of_preserved hpresC) (hpresC.abi.sp.trans hsp) (hpresC.abi.s0.trans hs0) hm1 (hf1'.toLive hs1Ag) hhdr1
+              (htco.of_step L hfl (by omega) htop hpresC.toFrameNoS0_all hpmC)
+            exact hres1.prepend hfl htop kc hrunC hpresC.toFrameNoS0_all hpmC (Nat.le_refl b)
+              (by rw [htwEq]; dsimp only [r1, rC]; simp only [lkm.totalSize_append, Nat.add_assoc])
   by_cases hs1Skip : s1 = .skip
   · subst hs1Skip
     by_cases hab2 : isAbort0Stmt s2 = true
@@ -748,58 +811,100 @@ private theorem prog_ite_step_sim {lkm : LinkModel} (env : CodeEnvGen lkm) (L : 
           exact ⟨kc, st1, hrunC, hpc1, hpresC.toFrameNoS0_all, hpresC.abi.s0.trans hs0, Nat.le_refl b,
             hm1, hf1'.toLive hs1Ag, hpmC, hhdr1⟩
     · have hab2F : isAbort0Stmt s2 = false := Bool.eq_false_iff.mpr hab2
-      let endLbl := s!"{pfx}_endif_{lblId}"
-      let rC := compileCR env.tab fl 0 pfx (lblId + 1) c true endLbl
-      let r2 := compileSR env.tab fl pfx rC.2 brkLbl retLbl false s2
-      have hcodeEq : (compileSR env.tab fl pfx lblId brkLbl retLbl isTail (.ite c .skip s2)).1 =
-          rC.1 ++ r2.1 ++ [Asm.lbl endLbl] := compileSR_ite_skip_l env.tab fl pfx lblId brkLbl retLbl isTail c s2 hs2Skip hab2F
-      have htwEq : lkm.totalSize (compileSR env.tab fl pfx lblId brkLbl retLbl isTail (.ite c .skip s2)).1 =
-          lkm.totalSize (rC.1 ++ r2.1) := by
-        simp only [hcodeEq, lkm.totalSize_append, Asm.lbl, lkm.totalSize_label, Nat.add_zero]
-      rw [hcodeEq] at hlink
-      have hendLbl : lookupLabel env.labels endLbl = some (lkm.totalSize (pre ++ rC.1 ++ r2.1)) :=
-        linkResolved_lbl_lm lkm _ endLbl _ (by simpa [List.append_assoc] using hlink)
-      have hlinkC : lkm.linkSpec (pre ++ rC.1 ++ (r2.1 ++ [Asm.lbl endLbl] ++ post)) =
-          .ok (env.code, env.labels) := by simpa [List.append_assoc] using hlink
-      have hcond := reg_evalCond_sim env L fl hfl lm loc' hal (by omega) htop c pre _ 0 pfx (lblId + 1) true endLbl _
-        hcOk hVfC (by omega) hendLbl hlinkC (linkResolved_sub_pc64 env pre rC.1 _ hlinkC) st hpc hgp ht5 hsp hm hf'
-      cases hce : _root_.L.evalC c { mem := lm, loc := loc' } with
-      | error err =>
-        have herr := evalC_err_eq_oob c { mem := lm, loc := loc' } hce
-        subst herr; rw [hce] at hcond; rw [execB_ite, evalC_congr_eq_err hcAg hce]
-        obtain ⟨k, r', hrun, hpc', hpres, hout⟩ := hcond
-        exact stmtOutcomeR_of_err_oob htop ⟨k, r', hrun, hpc', hpres.abi,
-          ProgMemOutside.of_memEqOutside (fnWriteMaskR_of_tempSpanR L (by omega) htop (Nat.zero_le _)) hout⟩
-      | ok rc =>
-        rcases rc with ⟨bval, stc⟩
-        have hce0 := evalC_congr_eq_ok hcAg hce
-        rw [hce] at hcond
-        obtain ⟨kc, st1, hrunC, hpc1, hpresC, houtC⟩ := hcond
-        have hm1 := ProgMemRel.of_tempSpanR (by omega) htop (Nat.zero_le _) houtC hm
-        have hf1' := ProgFrameOkR.of_preserved_temp hfl hframeValid (Nat.zero_le _) (hpresC.mono (fun _ h => False.elim h)) houtC hf'
-        have hpmC : ProgMemOutside (FnWriteMaskR L fl sp) st.mem st1.mem :=
-          ProgMemOutside.of_memEqOutside (fnWriteMaskR_of_tempSpanR L (by omega) htop (Nat.zero_le _)) houtC
-        have hhdr1 : TabHeaderOk L st1.mem := hhdr.of_fnWriteMaskR L hpmC
-        have hlimIte := stackNeedB_ite p b c .skip s2 { mem := lm, loc := loc }
-        rw [hce0] at hlimIte
-        cases bval with
-        | true =>
-          simp at hpc1; rw [execB_ite, hce0]; simp only [execB_skip]
-          have hpcFin : st1.pc = BitVec.ofNat 64 (4 * (lkm.totalSize pre + lkm.totalSize (compileSR env.tab fl pfx lblId brkLbl retLbl isTail (.ite c .skip s2)).1)) := by
-            rw [hpc1, htwEq]; simp only [lkm.totalSize_append]
-          exact ⟨kc, st1, hrunC, hpcFin, hpresC.toFrameNoS0_all, hpresC.abi.s0.trans hs0, Nat.le_refl b,
-            hm1, hf1'.toLive hs1Ag, hpmC, hhdr1⟩
-        | false =>
-          simp at hpc1; rw [execB_ite, hce0]; dsimp only
-          have hlink2 : lkm.linkSpec ((pre ++ rC.1) ++ r2.1 ++ ([Asm.lbl endLbl] ++ post)) =
-              .ok (env.code, env.labels) := by simpa [List.append_assoc] using hlink
-          have hres2 := ih2 rC.2 false (pre ++ rC.1) _ st1 hs2Ok hs2Args (by omega) hLeaf2
-            (by rw [hlimIte] at hlim; exact hlim) (fun h => by cases h)
-            hlink2 (by simpa [lkm.totalSize_append] using hpc1)
-            (hpresC.abi.gp.trans hgp) (ht5.of_preserved hpresC) (hpresC.abi.sp.trans hsp) (hpresC.abi.s0.trans hs0) hm1 (hf1'.toLive hs2Ag) hhdr1
-            (htco.of_step L hfl (by omega) htop hpresC.toFrameNoS0_all hpmC)
-          exact hres2.prepend hfl htop kc hrunC hpresC.toFrameNoS0_all hpmC (Nat.le_refl b)
-            (by rw [htwEq]; dsimp only [r2, rC]; simp only [lkm.totalSize_append, Nat.add_assoc])
+      cases hab2K : abortNonZeroConst? s2 with
+      | some k =>
+        obtain ⟨hs2Eq, _⟩ := eq_abortConst_of_abortNonZeroConst? hab2K
+        have hkMem : k ∈ stmtColdAbortConstsRaw (.ite c .skip s2) := by
+          rw [stmtColdAbortConstsRaw_ite_skip_l c s2 hs2Skip, hab2K]; simp
+        obtain ⟨abPc, habLbl, hstub⟩ := habortK k hkMem
+        have hcodeEq := compileSR_ite_skip_l_abortK env.tab fl pfx lblId brkLbl retLbl isTail c s2 hs2Skip hab2F hab2K
+        rw [hcodeEq] at hlink ⊢
+        have hcond := reg_evalCond_sim env L fl hfl lm loc' hal (by omega) htop c pre post 0 pfx lblId false
+          (abortStubLabel pfx k) abPc hcOk hVfC (by omega) habLbl hlink
+          (linkResolved_sub_pc64 env pre _ post hlink) st hpc hgp ht5 hsp hm hf'
+        cases hce : _root_.L.evalC c { mem := lm, loc := loc' } with
+        | error err =>
+          have herr := evalC_err_eq_oob c { mem := lm, loc := loc' } hce
+          subst herr; rw [hce] at hcond; rw [execB_ite, evalC_congr_eq_err hcAg hce]
+          obtain ⟨k1, r', hrun, hpc', hpres, hout⟩ := hcond
+          exact stmtOutcomeR_of_err_oob htop ⟨k1, r', hrun, hpc', hpres.abi,
+            ProgMemOutside.of_memEqOutside (fnWriteMaskR_of_tempSpanR L (by omega) htop (Nat.zero_le _)) hout⟩
+        | ok rc =>
+          rcases rc with ⟨bval, stc⟩
+          have hce0 := evalC_congr_eq_ok hcAg hce
+          rw [hce] at hcond
+          obtain ⟨kc, st1, hrunC, hpc1, hpresC, houtC⟩ := hcond
+          have hm1 := ProgMemRel.of_tempSpanR (by omega) htop (Nat.zero_le _) houtC hm
+          have hf1' := ProgFrameOkR.of_preserved_temp hfl hframeValid (Nat.zero_le _) (hpresC.mono (fun _ h => False.elim h)) houtC hf'
+          have hpmC : ProgMemOutside (FnWriteMaskR L fl sp) st.mem st1.mem :=
+            ProgMemOutside.of_memEqOutside (fnWriteMaskR_of_tempSpanR L (by omega) htop (Nat.zero_le _)) houtC
+          have hhdr1 : TabHeaderOk L st1.mem := hhdr.of_fnWriteMaskR L hpmC
+          cases bval with
+          | false =>
+            simp only [beq_self_eq_true, ↓reduceIte] at hpc1
+            obtain ⟨kA, rA, hrunA, hpcA, ha0A, hpresA, hmemA⟩ := hstub st1 hpc1
+            rw [hs2Eq, execB_ite, hce0]; dsimp only; rw [execB_abort]
+            exact ⟨kc + kA, rA, by rw [run_add, hrunC]; exact hrunA, hpcA, ha0A, hpresC.abi.toTramp.trans hpresA,
+              ProgMemOutside.mono (fnWriteMaskR_sub_callWriteMask L (Nat.le_of_eq (callerSp_toNat_eq L htop).symm))
+                (by rw [hmemA]; exact hpmC)⟩
+          | true =>
+            simp only [Bool.true_beq, Bool.false_eq_true, ↓reduceIte] at hpc1
+            rw [execB_ite, hce0]; simp only [execB_skip]
+            exact ⟨kc, st1, hrunC, hpc1, hpresC.toFrameNoS0_all, hpresC.abi.s0.trans hs0, Nat.le_refl b,
+              hm1, hf1'.toLive hs1Ag, hpmC, hhdr1⟩
+      | none =>
+        let endLbl := s!"{pfx}_endif_{lblId}"
+        let rC := compileCR env.tab fl 0 pfx (lblId + 1) c true endLbl
+        let r2 := compileSR env.tab fl pfx rC.2 brkLbl retLbl false s2
+        have hcodeEq : (compileSR env.tab fl pfx lblId brkLbl retLbl isTail (.ite c .skip s2)).1 =
+            rC.1 ++ r2.1 ++ [Asm.lbl endLbl] := compileSR_ite_skip_l env.tab fl pfx lblId brkLbl retLbl isTail c s2 hs2Skip hab2F hab2K
+        have htwEq : lkm.totalSize (compileSR env.tab fl pfx lblId brkLbl retLbl isTail (.ite c .skip s2)).1 =
+            lkm.totalSize (rC.1 ++ r2.1) := by
+          simp only [hcodeEq, lkm.totalSize_append, Asm.lbl, lkm.totalSize_label, Nat.add_zero]
+        rw [hcodeEq] at hlink
+        have hendLbl : lookupLabel env.labels endLbl = some (lkm.totalSize (pre ++ rC.1 ++ r2.1)) :=
+          linkResolved_lbl_lm lkm _ endLbl _ (by simpa [List.append_assoc] using hlink)
+        have hlinkC : lkm.linkSpec (pre ++ rC.1 ++ (r2.1 ++ [Asm.lbl endLbl] ++ post)) =
+            .ok (env.code, env.labels) := by simpa [List.append_assoc] using hlink
+        have hcond := reg_evalCond_sim env L fl hfl lm loc' hal (by omega) htop c pre _ 0 pfx (lblId + 1) true endLbl _
+          hcOk hVfC (by omega) hendLbl hlinkC (linkResolved_sub_pc64 env pre rC.1 _ hlinkC) st hpc hgp ht5 hsp hm hf'
+        cases hce : _root_.L.evalC c { mem := lm, loc := loc' } with
+        | error err =>
+          have herr := evalC_err_eq_oob c { mem := lm, loc := loc' } hce
+          subst herr; rw [hce] at hcond; rw [execB_ite, evalC_congr_eq_err hcAg hce]
+          obtain ⟨k, r', hrun, hpc', hpres, hout⟩ := hcond
+          exact stmtOutcomeR_of_err_oob htop ⟨k, r', hrun, hpc', hpres.abi,
+            ProgMemOutside.of_memEqOutside (fnWriteMaskR_of_tempSpanR L (by omega) htop (Nat.zero_le _)) hout⟩
+        | ok rc =>
+          rcases rc with ⟨bval, stc⟩
+          have hce0 := evalC_congr_eq_ok hcAg hce
+          rw [hce] at hcond
+          obtain ⟨kc, st1, hrunC, hpc1, hpresC, houtC⟩ := hcond
+          have hm1 := ProgMemRel.of_tempSpanR (by omega) htop (Nat.zero_le _) houtC hm
+          have hf1' := ProgFrameOkR.of_preserved_temp hfl hframeValid (Nat.zero_le _) (hpresC.mono (fun _ h => False.elim h)) houtC hf'
+          have hpmC : ProgMemOutside (FnWriteMaskR L fl sp) st.mem st1.mem :=
+            ProgMemOutside.of_memEqOutside (fnWriteMaskR_of_tempSpanR L (by omega) htop (Nat.zero_le _)) houtC
+          have hhdr1 : TabHeaderOk L st1.mem := hhdr.of_fnWriteMaskR L hpmC
+          have hlimIte := stackNeedB_ite p b c .skip s2 { mem := lm, loc := loc }
+          rw [hce0] at hlimIte
+          cases bval with
+          | true =>
+            simp at hpc1; rw [execB_ite, hce0]; simp only [execB_skip]
+            have hpcFin : st1.pc = BitVec.ofNat 64 (4 * (lkm.totalSize pre + lkm.totalSize (compileSR env.tab fl pfx lblId brkLbl retLbl isTail (.ite c .skip s2)).1)) := by
+              rw [hpc1, htwEq]; simp only [lkm.totalSize_append]
+            exact ⟨kc, st1, hrunC, hpcFin, hpresC.toFrameNoS0_all, hpresC.abi.s0.trans hs0, Nat.le_refl b,
+              hm1, hf1'.toLive hs1Ag, hpmC, hhdr1⟩
+          | false =>
+            simp at hpc1; rw [execB_ite, hce0]; dsimp only
+            have hlink2 : lkm.linkSpec ((pre ++ rC.1) ++ r2.1 ++ ([Asm.lbl endLbl] ++ post)) =
+                .ok (env.code, env.labels) := by simpa [List.append_assoc] using hlink
+            have hres2 := ih2 rC.2 false (pre ++ rC.1) _ st1 hs2Ok hs2Args (by omega) hLeaf2
+              (by rw [hlimIte] at hlim; exact hlim) (fun h => by cases h)
+              hlink2 (by simpa [lkm.totalSize_append] using hpc1)
+              (hpresC.abi.gp.trans hgp) (ht5.of_preserved hpresC) (hpresC.abi.sp.trans hsp) (hpresC.abi.s0.trans hs0) hm1 (hf1'.toLive hs2Ag) hhdr1
+              (htco.of_step L hfl (by omega) htop hpresC.toFrameNoS0_all hpmC)
+            exact hres2.prepend hfl htop kc hrunC hpresC.toFrameNoS0_all hpmC (Nat.le_refl b)
+              (by rw [htwEq]; dsimp only [r2, rC]; simp only [lkm.totalSize_append, Nat.add_assoc])
   let elseLbl := s!"{pfx}_else_{lblId}"
   let endLbl := s!"{pfx}_endif_{lblId}"
   let rC := compileCR env.tab fl 0 pfx (lblId + 1) c false elseLbl
@@ -917,7 +1022,7 @@ private theorem prog_while_step_sim {lkm : LinkModel} (env : CodeEnvGen lkm) (L 
     (hbArgs : stmtArgsOkB p body = true)
     (hTmp : max (usedTempsCond c) (usedTempsStmtR fl.isLeaf fl.alloc body) ≤ fl.usedTemps)
     (hLeaf : fl.isLeaf = true → stmtHasCall (.while c body) = false)
-    (_hb64 : b < 2 ^ 64) (hal : isAligned sp 8 = true)
+    (hb64 : b < 2 ^ 64) (hal : isAligned sp 8 = true)
     (hlim : L.stackLimit.toNat + stackNeedB p b (.while c body) { mem := lm, loc := loc } ≤ sp.toNat)
     (htop : sp.toNat + 8 * fl.frameSlots ≤ L.stackTop.toNat)
     (pre post : List AsmItem)
@@ -929,249 +1034,266 @@ private theorem prog_while_step_sim {lkm : LinkModel} (env : CodeEnvGen lkm) (L 
     (hm : ProgMemRel env.tab L st.mem lm)
     (hf : ProgFrameOkLive L fl sp st loc (fun x => (stmtVarCallFree x (.while c body) (na x) (nb x)).1))
     (hhdr : TabHeaderOk L st.mem) (htco : TcoStateOk fl sp tco st)
-    (ihBody : ∀ (preB postB : List AsmItem) (stB : State),
+    (ihBody : ∀ (b' : Nat), b' ≤ b → ∀ (lm' : _root_.L.Mem) (loc' : _root_.L.Locals)
+      (preB postB : List AsmItem) (stB : State),
       stmtOkB env.tab p fl.nlocals true body = true →
       stmtArgsOkB p body = true →
       usedTempsStmtR fl.isLeaf fl.alloc body ≤ fl.usedTemps →
       (fl.isLeaf = true → stmtHasCall body = false) →
-      L.stackLimit.toNat + stackNeedB p b body { mem := lm, loc := loc } ≤ sp.toNat →
-      lookupLabel env.labels s!"{pfx}_endw_{lblId}" =
-        some (lkm.totalSize (pre ++ [Asm.lbl s!"{pfx}_while_{lblId}"] ++
-          (compileCR env.tab fl 0 pfx (lblId + 1) c false s!"{pfx}_endw_{lblId}").1 ++
-          (compileSR env.tab fl pfx (compileCR env.tab fl 0 pfx (lblId + 1) c false s!"{pfx}_endw_{lblId}").2 (some s!"{pfx}_endw_{lblId}") retLbl false body).1 ++
-          [Asm.beq AbiReg.s0 AbiReg.zero exhaustedLabel, Asm.addi AbiReg.s0 AbiReg.s0 (-1#12), Asm.j s!"{pfx}_while_{lblId}"])) →
-      lkm.linkSpec (preB ++ (compileSR env.tab fl pfx (compileCR env.tab fl 0 pfx (lblId + 1) c false s!"{pfx}_endw_{lblId}").2 (some s!"{pfx}_endw_{lblId}") retLbl false body).1 ++ postB) = .ok (env.code, env.labels) →
+      L.stackLimit.toNat + stackNeedB p b' body { mem := lm', loc := loc' } ≤ sp.toNat →
+      (∀ tgt, some s!"{pfx}_endw_{lblId}" = some tgt → ∃ tgtPc, lookupLabel env.labels tgt = some tgtPc) →
+      lkm.linkSpec (preB ++ (compileSR env.tab fl pfx (lblId + 2) (some s!"{pfx}_endw_{lblId}") retLbl false body).1 ++ postB) = .ok (env.code, env.labels) →
       stB.pc = BitVec.ofNat 64 (4 * lkm.totalSize preB) →
       stB.getReg AbiReg.gp = L.T → T5GpOk L fl stB → stB.getReg AbiReg.sp = sp →
-      stB.getReg AbiReg.s0 = BitVec.ofNat 64 b →
-      ProgMemRel env.tab L stB.mem lm →
-      ProgFrameOkLive L fl sp stB loc (fun x => (stmtVarCallFree x body (stmtVarCallFree x (.while c body) (na x) (nb x)).1 (na x)).1) →
+      stB.getReg AbiReg.s0 = BitVec.ofNat 64 b' →
+      ProgMemRel env.tab L stB.mem lm' →
+      ProgFrameOkLive L fl sp stB loc' (fun x => (stmtVarCallFree x body (stmtVarCallFree x (.while c body) (na x) (nb x)).1 (na x)).1) →
       TabHeaderOk L stB.mem → TcoStateOk fl sp tco stB →
-      StmtOutcomeR env L fl sp b stB retLbl (some s!"{pfx}_endw_{lblId}")
-        (lkm.totalSize preB + lkm.totalSize (compileSR env.tab fl pfx (compileCR env.tab fl 0 pfx (lblId + 1) c false s!"{pfx}_endw_{lblId}").2 (some s!"{pfx}_endw_{lblId}") retLbl false body).1)
+      StmtOutcomeR env L fl sp b' stB retLbl (some s!"{pfx}_endw_{lblId}")
+        (lkm.totalSize preB + lkm.totalSize (compileSR env.tab fl pfx (lblId + 2) (some s!"{pfx}_endw_{lblId}") retLbl false body).1)
         (fun x => (stmtVarCallFree x (.while c body) (na x) (nb x)).1) na tco
-        (execB p b body { mem := lm, loc := loc }))
-    (ihNext : ∀ (b1' : Nat) (st2 : _root_.L.St) (stLoop : State),
-      b1' < b →
-      L.stackLimit.toNat + stackNeedB p b1' (.while c body) st2 ≤ sp.toNat →
-      stLoop.pc = BitVec.ofNat 64 (4 * lkm.totalSize pre) →
-      stLoop.getReg AbiReg.gp = L.T → T5GpOk L fl stLoop → stLoop.getReg AbiReg.sp = sp →
-      stLoop.getReg AbiReg.s0 = BitVec.ofNat 64 b1' →
-      ProgMemRel env.tab L stLoop.mem st2.mem →
-      ProgFrameOkLive L fl sp stLoop st2.loc (fun x => (stmtVarCallFree x (.while c body) (na x) (nb x)).1) →
-      TabHeaderOk L stLoop.mem → TcoStateOk fl sp tco stLoop →
-      StmtOutcomeR env L fl sp b1' stLoop retLbl brkLbl
-        (lkm.totalSize pre + lkm.totalSize (compileSR env.tab fl pfx lblId brkLbl retLbl isTail (.while c body)).1) na nb tco
-        (execB p b1' (.while c body) st2)) :
+        (execB p b' body { mem := lm', loc := loc' })) :
     StmtOutcomeR env L fl sp b st retLbl brkLbl
       (lkm.totalSize pre + lkm.totalSize (compileSR env.tab fl pfx lblId brkLbl retLbl isTail (.while c body)).1) na nb tco
       (execB p b (.while c body) { mem := lm, loc := loc }) := by
   let nW : Var → Bool := fun x => (stmtVarCallFree x (.while c body) (na x) (nb x)).1
-  let loc' := ghostLoc fl sp st loc nW
-  have hf' : ProgFrameOkR L fl sp st loc' := ghostLoc_frameOk hf
-  have hagW : ∀ x, nW x = true → loc' x = loc x := ghostLoc_agree fl sp st loc nW
-  have hcAg : ∀ x, condUsesVar x c = true → loc' x = loc x :=
-    fun x hx => hagW x (stmtVarCallFree_while_cond x c body (na x) (nb x) hx)
   let loopLbl := s!"{pfx}_while_{lblId}"
+  let condLbl := s!"{pfx}_while_{lblId + 1}"
   let endLbl := s!"{pfx}_endw_{lblId}"
-  let rC := compileCR env.tab fl 0 pfx (lblId + 1) c false endLbl
-  let rB := compileSR env.tab fl pfx rC.2 (some endLbl) retLbl false body
-  let tailCode : List AsmItem :=
+  let rB := compileSR env.tab fl pfx (lblId + 2) (some endLbl) retLbl false body
+  let rC := compileCR env.tab fl 0 pfx rB.2 c true loopLbl
+  let tailLoop : List AsmItem :=
     [Asm.beq AbiReg.s0 AbiReg.zero exhaustedLabel,
      Asm.addi AbiReg.s0 AbiReg.s0 (-1#12),
-     Asm.j loopLbl,
-     Asm.lbl endLbl]
+     Asm.lbl condLbl]
   have hcodeEq : (compileSR env.tab fl pfx lblId brkLbl retLbl isTail (.while c body)).1 =
-      [Asm.lbl loopLbl] ++ rC.1 ++ rB.1 ++ tailCode := by
-    simp [compileSR, loopLbl, endLbl, rC, rB, tailCode, List.append_assoc]
-  have htwEq : lkm.totalSize (compileSR env.tab fl pfx lblId brkLbl retLbl isTail (.while c body)).1 =
-      lkm.totalSize (rC.1 ++ rB.1 ++ [Asm.beq AbiReg.s0 AbiReg.zero exhaustedLabel,
-        Asm.addi AbiReg.s0 AbiReg.s0 (-1#12), Asm.j loopLbl]) := by
+      [Asm.j condLbl, Asm.lbl loopLbl] ++ rB.1 ++ tailLoop ++ rC.1 ++ [Asm.lbl endLbl] := by
+    simp [compileSR, loopLbl, condLbl, endLbl, rB, rC, tailLoop, List.append_assoc]
+  let preBody := pre ++ [Asm.j condLbl, Asm.lbl loopLbl]
+  let preTail := preBody ++ rB.1
+  let preCond := preTail ++ tailLoop
+  have htwEq : lkm.totalSize pre + lkm.totalSize (compileSR env.tab fl pfx lblId brkLbl retLbl isTail (.while c body)).1 =
+      lkm.totalSize preCond + lkm.totalSize rC.1 := by
     rw [hcodeEq]
-    have htwLbl : lkm.totalSize [Asm.lbl loopLbl] = 0 := by simp only [Asm.lbl, lkm.totalSize_label]
-    have htwTail : lkm.totalSize tailCode = lkm.totalSize [Asm.beq AbiReg.s0 AbiReg.zero exhaustedLabel,
-        Asm.addi AbiReg.s0 AbiReg.s0 (-1#12), Asm.j loopLbl] := by
-      rw [show tailCode = [Asm.beq AbiReg.s0 AbiReg.zero exhaustedLabel,
-          Asm.addi AbiReg.s0 AbiReg.s0 (-1#12), Asm.j loopLbl] ++ [Asm.lbl endLbl] from rfl,
-          lkm.totalSize_append, Asm.lbl, lkm.totalSize_label, Nat.add_zero]
-    simp only [lkm.totalSize_append, htwLbl, htwTail, Nat.zero_add]
+    simp only [preCond, preTail, preBody, tailLoop, lkm.totalSize_append, Asm.lbl, lkm.totalSize_label,
+      Nat.add_zero, Nat.add_assoc]
   rw [hcodeEq] at hlink
-  have hloopLbl : lookupLabel env.labels loopLbl = some (lkm.totalSize pre) :=
-    linkResolved_lbl_lm lkm pre loopLbl _ (by simpa [List.append_assoc] using hlink)
-  have hendLbl : lookupLabel env.labels endLbl = some (lkm.totalSize (pre ++ [Asm.lbl loopLbl] ++ rC.1 ++ rB.1 ++
-      [Asm.beq AbiReg.s0 AbiReg.zero exhaustedLabel, Asm.addi AbiReg.s0 AbiReg.s0 (-1#12), Asm.j loopLbl])) :=
-    linkResolved_lbl_lm lkm _ endLbl _ (by simpa [tailCode, List.append_assoc] using hlink)
-  have hlinkC : lkm.linkSpec ((pre ++ [Asm.lbl loopLbl]) ++ rC.1 ++ (rB.1 ++ tailCode ++ post)) =
-      .ok (env.code, env.labels) := by simpa [List.append_assoc] using hlink
-  have hpc0' : st.pc = BitVec.ofNat 64 (4 * lkm.totalSize (pre ++ [Asm.lbl loopLbl])) := by
-    simpa [lkm.totalSize_append, show lkm.totalSize [Asm.lbl loopLbl] = 0 from by simp only [Asm.lbl, lkm.totalSize_label]] using hpc
-  have hcond := reg_evalCond_sim env L fl hfl lm loc' hal (by omega) htop c (pre ++ [Asm.lbl loopLbl]) _ 0 pfx (lblId + 1)
-    false endLbl _ hcOk hVfC (by omega) hendLbl hlinkC (linkResolved_sub_pc64 env (pre ++ [Asm.lbl loopLbl]) rC.1 _ hlinkC)
-    st hpc0' hgp ht5 hsp hm hf'
-  cases hce : _root_.L.evalC c { mem := lm, loc := loc' } with
-  | error err =>
-    have herr := evalC_err_eq_oob c { mem := lm, loc := loc' } hce
-    subst herr; rw [hce] at hcond; rw [execB_while, evalC_congr_eq_err hcAg hce]
-    obtain ⟨k, r', hrun, hpc', hpres, hout⟩ := hcond
-    exact stmtOutcomeR_of_err_oob htop ⟨k, r', hrun, hpc', hpres.abi,
-      ProgMemOutside.of_memEqOutside (fnWriteMaskR_of_tempSpanR L (by omega) htop (Nat.zero_le _)) hout⟩
-  | ok rc =>
-    rcases rc with ⟨bval, stc⟩
-    have hce0 := evalC_congr_eq_ok hcAg hce
-    rw [hce] at hcond
-    obtain ⟨kc, st1, hrunC, hpc1, hpresC, houtC⟩ := hcond
-    have hframeValid : (frameSpanR fl sp).valid := Nat.le_trans htop L.hStackValid
-    have hm1 := ProgMemRel.of_tempSpanR (by omega) htop (Nat.zero_le _) houtC hm
-    have hf1' := ProgFrameOkR.of_preserved_temp hfl hframeValid (Nat.zero_le _) (hpresC.mono (fun _ h => False.elim h)) houtC hf'
-    have hpmC : ProgMemOutside (FnWriteMaskR L fl sp) st.mem st1.mem :=
-      ProgMemOutside.of_memEqOutside (fnWriteMaskR_of_tempSpanR L (by omega) htop (Nat.zero_le _)) houtC
-    have hhdr1 : TabHeaderOk L st1.mem := hhdr.of_fnWriteMaskR L hpmC
-    cases bval with
-    | false =>
-      simp only [beq_self_eq_true, ↓reduceIte] at hpc1
-      rw [execB_while, hce0]
-      have hpcFin : st1.pc = BitVec.ofNat 64 (4 * (lkm.totalSize pre + lkm.totalSize (compileSR env.tab fl pfx lblId brkLbl retLbl isTail (.while c body)).1)) := by
-        rw [hpc1, htwEq]
-        simp only [lkm.totalSize_append, show lkm.totalSize [Asm.lbl loopLbl] = 0 from by simp only [Asm.lbl, lkm.totalSize_label], Nat.add_zero, Nat.add_assoc]
-      exact ⟨kc, st1, hrunC, hpcFin, hpresC.toFrameNoS0_all, hpresC.abi.s0.trans hs0, Nat.le_refl b,
-        hm1, hf1'.toLive (fun x hx => hagW x (stmtVarCallFree_while_na x c body (na x) (nb x) hx)), hpmC, hhdr1⟩
-    | true =>
-      simp only [Bool.true_beq, Bool.false_eq_true, ↓reduceIte] at hpc1
-      have hlimW := stackNeedB_while p b c body { mem := lm, loc := loc }
-      rw [hce0] at hlimW
-      have hlimBody : L.stackLimit.toNat + stackNeedB p b body { mem := lm, loc := loc } ≤ sp.toNat := by
-        cases hxb' : execB p b body { mem := lm, loc := loc } with
-        | error _ => simp only [hxb'] at hlimW; rw [hlimW] at hlim; exact hlim
-        | ok resB =>
-          rcases resB with ⟨sigB, stB, bB⟩
-          cases sigB with
-          | brk => simp only [hxb'] at hlimW; rw [hlimW] at hlim; exact hlim
-          | ret _ => simp only [hxb'] at hlimW; rw [hlimW] at hlim; exact hlim
-          | normal =>
-            cases bB with
-            | zero => simp only [hxb'] at hlimW; rw [hlimW] at hlim; exact hlim
-            | succ b1' => simp only [hxb'] at hlimW; omega
-      have hlinkB : lkm.linkSpec ((pre ++ [Asm.lbl loopLbl] ++ rC.1) ++ rB.1 ++ (tailCode ++ post)) =
-          .ok (env.code, env.labels) := by simpa [List.append_assoc] using hlink
-      have hpc1' : st1.pc = BitVec.ofNat 64 (4 * lkm.totalSize (pre ++ [Asm.lbl loopLbl] ++ rC.1)) := by
-        rw [hpc1]; dsimp only [rC, endLbl]
-        have htwL : lkm.totalSize [Asm.lbl loopLbl] = 0 := by simp only [Asm.lbl, lkm.totalSize_label]
-        simp only [lkm.totalSize_append, htwL, Nat.add_zero]
-      have hresB := ihBody (pre ++ [Asm.lbl loopLbl] ++ rC.1) (tailCode ++ post) st1
-        hbOk hbArgs (by omega) (fun hl => by simpa [stmtHasCall] using hLeaf hl) hlimBody hendLbl hlinkB hpc1'
-        (hpresC.abi.gp.trans hgp) (ht5.of_preserved hpresC) (hpresC.abi.sp.trans hsp) (hpresC.abi.s0.trans hs0) hm1
-        (hf1'.toLive (fun x hx => hagW x (stmtVarCallFree_while_body_live x c body (na x) (nb x) hx))) hhdr1
-        (htco.of_step L hfl (by omega) htop hpresC.toFrameNoS0_all hpmC)
-      rw [execB_while, hce0]; dsimp only
-      cases hxb : execB p b body { mem := lm, loc := loc } with
+  have hloopLbl : lookupLabel env.labels loopLbl = some (lkm.totalSize preBody) := by
+    have h := linkResolved_lbl_lm lkm (pre ++ [Asm.j condLbl]) loopLbl _
+      (by simpa [List.append_assoc] using hlink)
+    simpa [preBody, lkm.totalSize_append, Asm.lbl, lkm.totalSize_label, Nat.add_zero] using h
+  have hcondLbl : lookupLabel env.labels condLbl = some (lkm.totalSize preCond) := by
+    have h := linkResolved_lbl_lm lkm (preTail ++ [Asm.beq AbiReg.s0 AbiReg.zero exhaustedLabel,
+        Asm.addi AbiReg.s0 AbiReg.s0 (-1#12)]) condLbl _
+      (by simpa [preTail, preBody, tailLoop, List.append_assoc] using hlink)
+    simpa [preCond, tailLoop, lkm.totalSize_append, Asm.lbl, lkm.totalSize_label, Nat.add_zero, Nat.add_assoc] using h
+  have hendLbl : lookupLabel env.labels endLbl = some (lkm.totalSize (preCond ++ rC.1)) :=
+    linkResolved_lbl_lm lkm (preCond ++ rC.1) endLbl _
+      (by simpa [preCond, preTail, preBody, tailLoop, List.append_assoc] using hlink)
+  have hframeValid : (frameSpanR fl sp).valid := Nat.le_trans htop L.hStackValid
+  have hloopSim : ∀ (b' : Nat), b' ≤ b →
+      ∀ (lm0 : _root_.L.Mem) (loc0 : _root_.L.Locals) (stC : State),
+        L.stackLimit.toNat + stackNeedB p b' (.while c body) { mem := lm0, loc := loc0 } ≤ sp.toNat →
+        stC.pc = BitVec.ofNat 64 (4 * lkm.totalSize preCond) →
+        stC.getReg AbiReg.gp = L.T → T5GpOk L fl stC → stC.getReg AbiReg.sp = sp →
+        stC.getReg AbiReg.s0 = BitVec.ofNat 64 b' →
+        ProgMemRel env.tab L stC.mem lm0 →
+        ProgFrameOkLive L fl sp stC loc0 nW →
+        TabHeaderOk L stC.mem → TcoStateOk fl sp tco stC →
+        StmtOutcomeR env L fl sp b' stC retLbl brkLbl
+          (lkm.totalSize pre + lkm.totalSize (compileSR env.tab fl pfx lblId brkLbl retLbl isTail (.while c body)).1) na nb tco
+          (execB p b' (.while c body) { mem := lm0, loc := loc0 }) := by
+    intro b'
+    induction b' using Nat.strongRecOn with
+    | ind b' ihLoop =>
+      intro hb' lm0 loc0 stC hlimW hpcC hgpC ht5C hspC hs0C hmC hfC hhdrC htcoC
+      let loc' := ghostLoc fl sp stC loc0 nW
+      have hf' : ProgFrameOkR L fl sp stC loc' := ghostLoc_frameOk hfC
+      have hagW : ∀ x, nW x = true → loc' x = loc0 x := ghostLoc_agree fl sp stC loc0 nW
+      have hcAg : ∀ x, condUsesVar x c = true → loc' x = loc0 x :=
+        fun x hx => hagW x (stmtVarCallFree_while_cond x c body (na x) (nb x) hx)
+      have hlinkC : lkm.linkSpec (preCond ++ rC.1 ++ ([Asm.lbl endLbl] ++ post)) =
+          .ok (env.code, env.labels) := by
+        simpa [preCond, preTail, preBody, tailLoop, List.append_assoc] using hlink
+      have hcond := reg_evalCond_sim env L fl hfl lm0 loc' hal (by omega) htop c preCond _ 0 pfx rB.2
+        true loopLbl _ hcOk hVfC (by omega) hloopLbl hlinkC (linkResolved_sub_pc64 env preCond rC.1 _ hlinkC)
+        stC hpcC hgpC ht5C hspC hmC hf'
+      cases hce : _root_.L.evalC c { mem := lm0, loc := loc' } with
       | error err =>
-        rw [hxb] at hresB
-        exact hresB.prepend_err htop kc hrunC hpresC.toFrameNoS0_all hpmC
-      | ok resB =>
-        rcases resB with ⟨sigB, st2, b1⟩
-        rw [hxb] at hresB
-        cases sigB with
-        | brk =>
-          obtain ⟨tgt, hbrkEq, tgtPc, kb, rb, hlkp, hrunB, hpcB, hpresB, hs0B, hb1, hmB, hfB, houtB, hhdrB⟩ := hresB
-          simp only [Option.some.injEq] at hbrkEq; subst hbrkEq
-          rw [hendLbl] at hlkp
-          have htgtEq := Option.some.inj hlkp.symm
-          have hpcFin : rb.pc = BitVec.ofNat 64 (4 * (lkm.totalSize pre + lkm.totalSize (compileSR env.tab fl pfx lblId brkLbl retLbl isTail (.while c body)).1)) := by
-            rw [hpcB, htgtEq, htwEq]
-            simp only [lkm.totalSize_append, show lkm.totalSize [Asm.lbl loopLbl] = 0 from by simp only [Asm.lbl, lkm.totalSize_label], Nat.add_zero, Nat.add_assoc]
-          exact ⟨kc + kb, rb, by rw [run_add, hrunC]; exact hrunB, hpcFin,
-            hpresC.toFrameNoS0_all.trans hpresB, hs0B, hb1, hmB, hfB, hpmC.trans houtB, hhdrB⟩
-        | ret vs =>
-          exact hresB.prepend_ret hfl htop kc hrunC hpresC.toFrameNoS0_all hpmC (Nat.le_refl b)
-        | normal =>
-          obtain ⟨kb, rb, hrunB, hpcB, hpresB, hs0B, hb1, hmB, hfB, houtB, hhdrB⟩ := hresB
-          let preT := pre ++ [Asm.lbl loopLbl] ++ rC.1 ++ rB.1
-          have hlinkBeq : lkm.linkSpec (preT ++ [Asm.beq AbiReg.s0 AbiReg.zero exhaustedLabel] ++
-              ([Asm.addi AbiReg.s0 AbiReg.s0 (-1#12), Asm.j loopLbl, Asm.lbl endLbl] ++ post)) =
-              .ok (env.code, env.labels) := by simpa [preT, tailCode, List.append_assoc] using hlink
-          have hpcB' : rb.pc = BitVec.ofNat 64 (4 * lkm.totalSize preT) := by
-            rw [hpcB]; dsimp only [preT, rB, rC, loopLbl, endLbl]; simp only [lkm.totalSize_append, Nat.add_assoc]
-          have hbr := run_br_step env preT _ .beq AbiReg.s0 AbiReg.zero exhaustedLabel env.exhaustedTarget
-            env.hexhaustedLbl (by decide) hlinkBeq rb hpcB'
-          cases b1 with
-          | zero =>
-            have hcond0 : evalBranch .beq (rb.getReg AbiReg.s0) (rb.getReg AbiReg.zero) = true := by
-              rw [hs0B, getReg_zero]; rfl
-            obtain ⟨kBr, rEx, _, hrunEx, hpcEx, _, hpresBr, hmemBr⟩ := hbr
-            have hpt := (hpresC.toFrameNoS0_all.trans hpresB).toTramp
-            exact ⟨kc + kb + kBr, rEx,
-              by rw [run_add, run_add, hrunC]; dsimp only; rw [hrunB]; exact hrunEx,
-              by rw [hpcEx, hcond0]; rfl,
-              ⟨hpresBr.gp.trans hpt.gp, hpresBr.s2.trans hpt.s2⟩,
-              ProgMemOutside.mono (fnWriteMaskR_sub_callWriteMask L (Nat.le_of_eq (callerSp_toNat_eq L htop).symm))
-                (by rw [hmemBr]; exact hpmC.trans houtB)⟩
-          | succ b1' =>
-            have hlt64 : b1' + 1 < 2 ^ 64 := by omega
-            have hne0 : BitVec.ofNat 64 (b1' + 1) ≠ 0#64 :=
-              BitVec.ofNat_ne_zero_of_lt (Nat.succ_pos b1') hlt64
-            have hcond1 : evalBranch .beq (rb.getReg AbiReg.s0) (rb.getReg AbiReg.zero) = false := by
-              rw [hs0B, getReg_zero]; simp [evalBranch, hne0]
-            obtain ⟨kBr, r1s, _, hrun1s, hpc1sBr, hoth1s, _, hmem1s⟩ := hbr
-            let preT1 := preT ++ [Asm.beq AbiReg.s0 AbiReg.zero exhaustedLabel]
-            have hlinkAdd : lkm.linkSpec (preT1 ++ [Asm.addi AbiReg.s0 AbiReg.s0 (-1#12)] ++
-                ([Asm.j loopLbl, Asm.lbl endLbl] ++ post)) = .ok (env.code, env.labels) := by
-              simpa [preT1, preT, tailCode, List.append_assoc] using hlink
-            have hpc1s : r1s.pc = BitVec.ofNat 64 (4 * lkm.totalSize preT1) := by
-              rw [hpc1sBr, hcond1]; simp only [Bool.false_eq_true, ↓reduceIte]
-              exact congrArg (fun n => BitVec.ofNat 64 (4 * n)) (lkm.totalSize_append preT _).symm
-            obtain ⟨hrun2s, hpc2s, hs0_2s, hoth2s, hmem2s⟩ :=
-              run_aluImm_rd_step env preT1 _ .addi AbiReg.s0 AbiReg.s0 (-1#12) (by decide) hlinkAdd r1s hpc1s
-            let r2s := stepReg r1s AbiReg.s0 (evalAluImm .addi (r1s.getReg AbiReg.s0) (-1#12))
-              (BitVec.ofNat 64 (4 * (lkm.totalSize preT1 + 1)))
-            have hs0Val : r2s.getReg AbiReg.s0 = BitVec.ofNat 64 b1' := by
-              rw [hs0_2s]; change r1s.getReg AbiReg.s0 + sextImm12 (-1#12) = BitVec.ofNat 64 b1'
-              rw [hoth1s _ (by decide), hs0B]; exact BitVec.ofNat_sub_one_eq_add_neg1 hlt64
-            let preT2 := preT1 ++ [Asm.addi AbiReg.s0 AbiReg.s0 (-1#12)]
-            have hlinkJ : lkm.linkSpec (preT2 ++ [Asm.j loopLbl] ++ ([Asm.lbl endLbl] ++ post)) =
-                .ok (env.code, env.labels) := by
-              simpa [preT2, preT1, preT, tailCode, List.append_assoc] using hlink
-            have hpcJ64 : 4 * (lkm.totalSize preT2 + lkm.itemSize (.j loopLbl)) < 2 ^ 64 := by
-              simpa [Asm.j, lkm.totalSize_singleton] using linkResolved_sub_pc64 env preT2 [Asm.j loopLbl] _ hlinkJ
-            have hpc2s' : r2s.pc = BitVec.ofNat 64 (4 * lkm.totalSize preT2) := by
-              rw [hpc2s]; dsimp only [preT2]; simp only [lkm.totalSize_append, Asm.addi, lkm.totalSize_instr]
-            obtain ⟨kJ, rLoop, hrunLoop, hpcLoop, hothLoop, _, hmemLoop⟩ :=
-              prog_step_j env preT2 _ loopLbl (lkm.totalSize pre) hloopLbl hlinkJ hpcJ64 r2s hpc2s'
-            simp only [hxb] at hlimW
-            have hothTail : ∀ r, r ∈ allowedRegs true → rLoop.getReg r = rb.getReg r := fun r hr =>
-              (hothLoop r ⟨allowedRegs_ne_t6 hr, allowedRegs_ne_s1 hr⟩).trans
-                ((hoth2s r (allowedRegs_ne_s0 hr)).trans (hoth1s r ⟨allowedRegs_ne_t6 hr, allowedRegs_ne_s1 hr⟩))
-            have hpresTail : PreservedFrameNoS0 fl rb rLoop :=
-              ⟨⟨(hothLoop _ (by decide)).trans ((hoth2s _ (by decide)).trans (hoth1s _ (by decide))),
-                (hothLoop _ (by decide)).trans ((hoth2s _ (by decide)).trans (hoth1s _ (by decide))),
-                (hothLoop _ (by decide)).trans ((hoth2s _ (by decide)).trans (hoth1s _ (by decide)))⟩,
-               fun _ => (hothLoop _ (by decide)).trans ((hoth2s _ (by decide)).trans (hoth1s _ (by decide))),
-               fun _ => (hothLoop _ (by decide)).trans ((hoth2s _ (by decide)).trans (hoth1s _ (by decide))),
-               fun r hr _ => hothTail r (allowedRegs_sub_true hr)⟩
-            have hpresMid : PreservedFrameNoS0 fl st rLoop :=
-              (hpresC.toFrameNoS0_all.trans hpresB).trans hpresTail
-            have hmemLoopEq : rLoop.mem = rb.mem := hmemLoop.trans (hmem2s.trans hmem1s)
-            have hfLoop : ProgFrameOkLive L fl sp rLoop st2.loc nW := by
-              intro x hx hlive
-              have hfx := hfB x hx hlive
-              cases hlx : fl.alloc.lookup x with
-              | some r =>
-                rw [hlx] at hfx; dsimp only at hfx ⊢
-                rw [hothTail r (regAllocValid_lookup hfl.valid hlx).2.1, hfx]
-              | none =>
-                rw [hlx] at hfx; dsimp only at hfx ⊢
-                rw [hmemLoopEq]; exact hfx
-            have hs0Loop : rLoop.getReg AbiReg.s0 = BitVec.ofNat 64 b1' :=
-              (hothLoop _ (by decide)).trans hs0Val
-            have houtLoop : ProgMemOutside (FnWriteMaskR L fl sp) st.mem rLoop.mem := by
-              rw [hmemLoopEq]; exact hpmC.trans houtB
-            have hnext := ihNext b1' st2 rLoop (by omega) (by omega) hpcLoop
-              (hpresMid.abi.gp.trans hgp) (ht5.of_frameNoS0 hpresMid) (hpresMid.abi.sp.trans hsp) hs0Loop
-              (by rw [hmemLoopEq]; exact hmB) hfLoop (by rw [hmemLoopEq]; exact hhdrB)
-              (htco.of_step L hfl (by omega) htop hpresMid houtLoop)
-            have hrunUp : RV64.run env.rom (kc + kb + kBr + 1 + kJ) st = .cont rLoop := by
-              rw [run_add, run_add, run_add, run_add, hrunC]
-              dsimp only; rw [hrunB]; dsimp only; rw [hrun1s]; dsimp only; rw [hrun2s]; exact hrunLoop
-            exact hnext.prepend hfl htop _ hrunUp hpresMid houtLoop (by omega) rfl
+        have herr := evalC_err_eq_oob c { mem := lm0, loc := loc' } hce
+        subst herr; rw [hce] at hcond; rw [execB_while, evalC_congr_eq_err hcAg hce]
+        obtain ⟨k, r', hrun, hpc', hpres, hout⟩ := hcond
+        exact stmtOutcomeR_of_err_oob htop ⟨k, r', hrun, hpc', hpres.abi,
+          ProgMemOutside.of_memEqOutside (fnWriteMaskR_of_tempSpanR L (by omega) htop (Nat.zero_le _)) hout⟩
+      | ok rc =>
+        rcases rc with ⟨bval, stc⟩
+        have hce0 := evalC_congr_eq_ok hcAg hce
+        rw [hce] at hcond
+        obtain ⟨kc, st1, hrunC, hpc1, hpresC, houtC⟩ := hcond
+        have hm1 := ProgMemRel.of_tempSpanR (by omega) htop (Nat.zero_le _) houtC hmC
+        have hf1' := ProgFrameOkR.of_preserved_temp hfl hframeValid (Nat.zero_le _) (hpresC.mono (fun _ h => False.elim h)) houtC hf'
+        have hpmC : ProgMemOutside (FnWriteMaskR L fl sp) stC.mem st1.mem :=
+          ProgMemOutside.of_memEqOutside (fnWriteMaskR_of_tempSpanR L (by omega) htop (Nat.zero_le _)) houtC
+        have hhdr1 : TabHeaderOk L st1.mem := hhdrC.of_fnWriteMaskR L hpmC
+        cases bval with
+        | false =>
+          simp only [Bool.false_beq, Bool.not_true, Bool.false_eq_true, ↓reduceIte] at hpc1
+          rw [execB_while, hce0]
+          have hpcFin : st1.pc = BitVec.ofNat 64 (4 * (lkm.totalSize pre + lkm.totalSize (compileSR env.tab fl pfx lblId brkLbl retLbl isTail (.while c body)).1)) := by
+            rw [hpc1, htwEq]
+          exact ⟨kc, st1, hrunC, hpcFin, hpresC.toFrameNoS0_all, hpresC.abi.s0.trans hs0C, Nat.le_refl b',
+            hm1, hf1'.toLive (fun x hx => hagW x (stmtVarCallFree_while_na x c body (na x) (nb x) hx)), hpmC, hhdr1⟩
+        | true =>
+          simp only [beq_self_eq_true, ↓reduceIte] at hpc1
+          have hlimW0 := stackNeedB_while p b' c body { mem := lm0, loc := loc0 }
+          rw [hce0] at hlimW0
+          have hlimBody : L.stackLimit.toNat + stackNeedB p b' body { mem := lm0, loc := loc0 } ≤ sp.toNat := by
+            cases hxb' : execB p b' body { mem := lm0, loc := loc0 } with
+            | error _ => simp only [hxb'] at hlimW0; rw [hlimW0] at hlimW; exact hlimW
+            | ok resB =>
+              rcases resB with ⟨sigB, stB, bB⟩
+              cases sigB with
+              | brk => simp only [hxb'] at hlimW0; rw [hlimW0] at hlimW; exact hlimW
+              | ret _ => simp only [hxb'] at hlimW0; rw [hlimW0] at hlimW; exact hlimW
+              | normal =>
+                cases bB with
+                | zero => simp only [hxb'] at hlimW0; rw [hlimW0] at hlimW; exact hlimW
+                | succ b1' => simp only [hxb'] at hlimW0; omega
+          have hlinkB : lkm.linkSpec (preBody ++ rB.1 ++ (tailLoop ++ rC.1 ++ [Asm.lbl endLbl] ++ post)) =
+              .ok (env.code, env.labels) := by
+            simpa [preBody, List.append_assoc] using hlink
+          have hresB := ihBody b' hb' lm0 loc0 preBody (tailLoop ++ rC.1 ++ [Asm.lbl endLbl] ++ post) st1
+            hbOk hbArgs (by omega) (fun hl => by simpa [stmtHasCall] using hLeaf hl) hlimBody
+            (fun tgt ht => by simp only [Option.some.injEq] at ht; subst ht; exact ⟨_, hendLbl⟩)
+            hlinkB hpc1
+            (hpresC.abi.gp.trans hgpC) (ht5C.of_preserved hpresC) (hpresC.abi.sp.trans hspC) (hpresC.abi.s0.trans hs0C) hm1
+            (hf1'.toLive (fun x hx => hagW x (stmtVarCallFree_while_body_live x c body (na x) (nb x) hx))) hhdr1
+            (htcoC.of_step L hfl (by omega) htop hpresC.toFrameNoS0_all hpmC)
+          rw [execB_while, hce0]; dsimp only
+          cases hxb : execB p b' body { mem := lm0, loc := loc0 } with
+          | error err =>
+            rw [hxb] at hresB
+            exact hresB.prepend_err htop kc hrunC hpresC.toFrameNoS0_all hpmC
+          | ok resB =>
+            rcases resB with ⟨sigB, st2, b1⟩
+            rw [hxb] at hresB
+            cases sigB with
+            | brk =>
+              obtain ⟨tgt, hbrkEq, tgtPc, kb, rb, hlkp, hrunB, hpcB, hpresB, hs0B, hb1, hmB, hfB, houtB, hhdrB⟩ := hresB
+              simp only [Option.some.injEq] at hbrkEq; subst hbrkEq
+              rw [hendLbl] at hlkp
+              have htgtEq := Option.some.inj hlkp.symm
+              have hpcFin : rb.pc = BitVec.ofNat 64 (4 * (lkm.totalSize pre + lkm.totalSize (compileSR env.tab fl pfx lblId brkLbl retLbl isTail (.while c body)).1)) := by
+                rw [hpcB, htgtEq, htwEq, lkm.totalSize_append]
+              exact ⟨kc + kb, rb, by rw [run_add, hrunC]; exact hrunB, hpcFin,
+                hpresC.toFrameNoS0_all.trans hpresB, hs0B, hb1, hmB, hfB, hpmC.trans houtB, hhdrB⟩
+            | ret vs =>
+              exact hresB.prepend_ret hfl htop kc hrunC hpresC.toFrameNoS0_all hpmC (Nat.le_refl b')
+            | normal =>
+              obtain ⟨kb, rb, hrunB, hpcB, hpresB, hs0B, hb1, hmB, hfB, houtB, hhdrB⟩ := hresB
+              have hlinkBeq : lkm.linkSpec (preTail ++ [Asm.beq AbiReg.s0 AbiReg.zero exhaustedLabel] ++
+                  ([Asm.addi AbiReg.s0 AbiReg.s0 (-1#12), Asm.lbl condLbl] ++ rC.1 ++ [Asm.lbl endLbl] ++ post)) =
+                  .ok (env.code, env.labels) := by
+                simpa [preTail, preBody, tailLoop, List.append_assoc] using hlink
+              have hpcB' : rb.pc = BitVec.ofNat 64 (4 * lkm.totalSize preTail) := by
+                rw [hpcB]; dsimp only [preTail, preBody, rB, endLbl]; simp only [lkm.totalSize_append, Nat.add_assoc]
+              have hbr := run_br_step env preTail _ .beq AbiReg.s0 AbiReg.zero exhaustedLabel env.exhaustedTarget
+                env.hexhaustedLbl (by decide) hlinkBeq rb hpcB'
+              cases b1 with
+              | zero =>
+                have hcond0 : evalBranch .beq (rb.getReg AbiReg.s0) (rb.getReg AbiReg.zero) = true := by
+                  rw [hs0B, getReg_zero]; rfl
+                obtain ⟨kBr, rEx, _, hrunEx, hpcEx, _, hpresBr, hmemBr⟩ := hbr
+                have hpt := (hpresC.toFrameNoS0_all.trans hpresB).toTramp
+                exact ⟨kc + kb + kBr, rEx,
+                  by rw [run_add, run_add, hrunC]; dsimp only; rw [hrunB]; exact hrunEx,
+                  by rw [hpcEx, hcond0]; rfl,
+                  ⟨hpresBr.gp.trans hpt.gp, hpresBr.s2.trans hpt.s2⟩,
+                  ProgMemOutside.mono (fnWriteMaskR_sub_callWriteMask L (Nat.le_of_eq (callerSp_toNat_eq L htop).symm))
+                    (by rw [hmemBr]; exact hpmC.trans houtB)⟩
+              | succ b1' =>
+                have hlt64 : b1' + 1 < 2 ^ 64 := by omega
+                have hne0 : BitVec.ofNat 64 (b1' + 1) ≠ 0#64 :=
+                  BitVec.ofNat_ne_zero_of_lt (Nat.succ_pos b1') hlt64
+                have hcond1 : evalBranch .beq (rb.getReg AbiReg.s0) (rb.getReg AbiReg.zero) = false := by
+                  rw [hs0B, getReg_zero]; simp [evalBranch, hne0]
+                obtain ⟨kBr, r1s, _, hrun1s, hpc1sBr, hoth1s, _, hmem1s⟩ := hbr
+                let preT1 := preTail ++ [Asm.beq AbiReg.s0 AbiReg.zero exhaustedLabel]
+                have hlinkAdd : lkm.linkSpec (preT1 ++ [Asm.addi AbiReg.s0 AbiReg.s0 (-1#12)] ++
+                    ([Asm.lbl condLbl] ++ rC.1 ++ [Asm.lbl endLbl] ++ post)) = .ok (env.code, env.labels) := by
+                  simpa [preT1, preTail, preBody, tailLoop, List.append_assoc] using hlink
+                have hpc1s : r1s.pc = BitVec.ofNat 64 (4 * lkm.totalSize preT1) := by
+                  rw [hpc1sBr, hcond1]; simp only [Bool.false_eq_true, ↓reduceIte]
+                  exact congrArg (fun n => BitVec.ofNat 64 (4 * n)) (lkm.totalSize_append preTail _).symm
+                obtain ⟨hrun2s, hpc2s, hs0_2s, hoth2s, hmem2s⟩ :=
+                  run_aluImm_rd_step env preT1 _ .addi AbiReg.s0 AbiReg.s0 (-1#12) (by decide) hlinkAdd r1s hpc1s
+                let r2s := stepReg r1s AbiReg.s0 (evalAluImm .addi (r1s.getReg AbiReg.s0) (-1#12))
+                  (BitVec.ofNat 64 (4 * (lkm.totalSize preT1 + 1)))
+                have hs0Val : r2s.getReg AbiReg.s0 = BitVec.ofNat 64 b1' := by
+                  rw [hs0_2s]; change r1s.getReg AbiReg.s0 + sextImm12 (-1#12) = BitVec.ofNat 64 b1'
+                  rw [hoth1s _ (by decide), hs0B]; exact BitVec.ofNat_sub_one_eq_add_neg1 hlt64
+                simp only [hxb] at hlimW0
+                have hpc2s' : r2s.pc = BitVec.ofNat 64 (4 * lkm.totalSize preCond) := by
+                  rw [hpc2s]
+                  have htwC : lkm.totalSize preCond = lkm.totalSize preT1 + 1 := by
+                    have hsplit : tailLoop =
+                        [Asm.beq AbiReg.s0 AbiReg.zero exhaustedLabel] ++
+                        [Asm.addi AbiReg.s0 AbiReg.s0 (-1#12)] ++ [Asm.lbl condLbl] := rfl
+                    dsimp only [preCond, preT1]
+                    rw [hsplit]
+                    simp only [lkm.totalSize_append, Asm.addi, Asm.lbl, lkm.totalSize_instr, lkm.totalSize_label,
+                      Nat.add_zero, Nat.add_assoc]
+                  rw [htwC]
+                have hothTail : ∀ r, r ∈ allowedRegs true → r2s.getReg r = rb.getReg r := fun r hr =>
+                  (hoth2s r (allowedRegs_ne_s0 hr)).trans (hoth1s r ⟨allowedRegs_ne_t6 hr, allowedRegs_ne_s1 hr⟩)
+                have hpresTail : PreservedFrameNoS0 fl rb r2s :=
+                  ⟨⟨(hoth2s _ (by decide)).trans (hoth1s _ (by decide)),
+                    (hoth2s _ (by decide)).trans (hoth1s _ (by decide)),
+                    (hoth2s _ (by decide)).trans (hoth1s _ (by decide))⟩,
+                   fun _ => (hoth2s _ (by decide)).trans (hoth1s _ (by decide)),
+                   fun _ => (hoth2s _ (by decide)).trans (hoth1s _ (by decide)),
+                   fun r hr _ => hothTail r (allowedRegs_sub_true hr)⟩
+                have hpresMid : PreservedFrameNoS0 fl stC r2s :=
+                  (hpresC.toFrameNoS0_all.trans hpresB).trans hpresTail
+                have hmemLoopEq : r2s.mem = rb.mem := hmem2s.trans hmem1s
+                have hfLoop : ProgFrameOkLive L fl sp r2s st2.loc nW := by
+                  intro x hx hlive
+                  have hfx := hfB x hx hlive
+                  cases hlx : fl.alloc.lookup x with
+                  | some r =>
+                    rw [hlx] at hfx; dsimp only at hfx ⊢
+                    rw [hothTail r (regAllocValid_lookup hfl.valid hlx).2.1, hfx]
+                  | none =>
+                    rw [hlx] at hfx; dsimp only at hfx ⊢
+                    rw [hmemLoopEq]; exact hfx
+                have hs0Loop : r2s.getReg AbiReg.s0 = BitVec.ofNat 64 b1' := hs0Val
+                have houtLoop : ProgMemOutside (FnWriteMaskR L fl sp) stC.mem r2s.mem := by
+                  rw [hmemLoopEq]; exact hpmC.trans houtB
+                have hnext := ihLoop b1' (by omega) (by omega) st2.mem st2.loc r2s
+                  (by change L.stackLimit.toNat + stackNeedB p b1' (.while c body) st2 ≤ sp.toNat; omega) hpc2s'
+                  (hpresMid.abi.gp.trans hgpC) (ht5C.of_frameNoS0 hpresMid) (hpresMid.abi.sp.trans hspC) hs0Loop
+                  (by rw [hmemLoopEq]; exact hmB) hfLoop (by rw [hmemLoopEq]; exact hhdrB)
+                  (htcoC.of_step L hfl (by omega) htop hpresMid houtLoop)
+                have hrunUp : RV64.run env.rom (kc + kb + kBr + 1) stC = .cont r2s := by
+                  rw [run_add, run_add, run_add, hrunC]
+                  dsimp only; rw [hrunB]; dsimp only; rw [hrun1s]; exact hrun2s
+                exact hnext.prepend hfl htop _ hrunUp hpresMid houtLoop (by omega) rfl
+  have hlinkJ0 : lkm.linkSpec (pre ++ [Asm.j condLbl] ++ ([Asm.lbl loopLbl] ++ rB.1 ++ tailLoop ++ rC.1 ++ [Asm.lbl endLbl] ++ post)) =
+      .ok (env.code, env.labels) := by
+    simpa [List.append_assoc] using hlink
+  have h64J0 : 4 * (lkm.totalSize pre + lkm.itemSize (.j condLbl)) < 2 ^ 64 := by
+    simpa [Asm.j, lkm.totalSize_singleton] using linkResolved_sub_pc64 env pre [Asm.j condLbl] _ hlinkJ0
+  obtain ⟨kJ0, stJ0, hrunJ0, hpcJ0, hothJ0, _, hmemJ0⟩ :=
+    prog_step_j env pre _ condLbl (lkm.totalSize preCond) hcondLbl hlinkJ0 h64J0 st hpc
+  have hpresJ0 : PreservedFrameNoS0 fl st stJ0 := PreservedFrameNoS0.of_other_t6 hothJ0
+  have hpmJ0 : ProgMemOutside (FnWriteMaskR L fl sp) st.mem stJ0.mem := by
+    rw [hmemJ0]; exact ProgMemOutside.refl _ _
+  have hresLoop := hloopSim b (Nat.le_refl b) lm loc stJ0 hlim hpcJ0
+    (hpresJ0.abi.gp.trans hgp) (ht5.of_frameNoS0 hpresJ0) (hpresJ0.abi.sp.trans hsp)
+    ((hothJ0 _ (by decide)).trans hs0) (by rw [hmemJ0]; exact hm)
+    (hf.of_other_t6 hfl hframeValid hothJ0 hmemJ0) (by rw [hmemJ0]; exact hhdr)
+    (htco.of_step L hfl (by omega) htop hpresJ0 hpmJ0)
+  exact hresLoop.prepend hfl htop kJ0 hrunJ0 hpresJ0 hpmJ0 (Nat.le_refl b) rfl
 
 theorem resReg_ne_t6 (i : Nat) : resReg i ≠ AbiReg.t6 := by
   match i with | 0 | 1 | 2 | 3 | 4 | 5 | 6 | _ + 7 => simp [resReg]; decide
@@ -2400,6 +2522,7 @@ theorem progExecB_step_lbls {lkm : LinkModel} (env : CodeEnvGen lkm) (L : ProgLa
         (fl.isLeaf = false → stmtCallResValid fl.alloc s = true) →
         (fl.useT5Gp = true → stmtHasCopyScan s = false) →
         (stmtHasAbort0 s = true → Abort0StubOk env pfx) →
+        (∀ k ∈ stmtColdAbortConstsRaw s, AbortKStubOk env pfx k) →
         b < 2 ^ 64 →
         isAligned sp 8 = true →
         L.stackLimit.toNat + stackNeedB p b s { mem := lm, loc := loc } ≤ sp.toNat →
@@ -2440,6 +2563,7 @@ theorem progExecB_step_lbls {lkm : LinkModel} (env : CodeEnvGen lkm) (L : ProgLa
       (fl.isLeaf = false → stmtCallResValid fl.alloc s = true) →
       (fl.useT5Gp = true → stmtHasCopyScan s = false) →
       (stmtHasAbort0 s = true → Abort0StubOk env pfx) →
+      (∀ k ∈ stmtColdAbortConstsRaw s, AbortKStubOk env pfx k) →
       b < 2 ^ 64 →
       isAligned sp 8 = true →
       L.stackLimit.toNat + stackNeedB p b s { mem := lm, loc := loc } ≤ sp.toNat →
@@ -2463,7 +2587,7 @@ theorem progExecB_step_lbls {lkm : LinkModel} (env : CodeEnvGen lkm) (L : ProgLa
           (lkm.totalSize pre + lkm.totalSize (compileSR env.tab fl pfx lblId brkLbl retLbl isTail s).1) na nb tco
           (execB p b s { mem := lm, loc := loc })) ?_
   intro b s ih hcall fl hfl na nb tco lm loc sp pfx lblId brkLbl retLbl retPc isTail pre post
-    hsOk hsArgs hVf hTmp hLeaf hSafe hCallRes hCopyScan habort0 hb64 hal hlim htop hretLbl hbrkLbl hTail hlink
+    hsOk hsArgs hVf hTmp hLeaf hSafe hCallRes hCopyScan habort0 habortK hb64 hal hlim htop hretLbl hbrkLbl hTail hlink
     st hpc hgp ht5 hsp hs0 hm hf hhdr htco
   cases s with
   | skip =>
@@ -2787,6 +2911,10 @@ theorem progExecB_step_lbls {lkm : LinkModel} (env : CodeEnvGen lkm) (L : ProgLa
         habort0 (by simp [stmtHasAbort0, h])
       have habort02 : stmtHasAbort0 s2 = true → Abort0StubOk env pfx := fun h =>
         habort0 (by simp [stmtHasAbort0, h])
+      have habortK1 : ∀ k ∈ stmtColdAbortConstsRaw s1, AbortKStubOk env pfx k := fun k hk =>
+        habortK k (by simp [stmtColdAbortConstsRaw, hk])
+      have habortK2 : ∀ k ∈ stmtColdAbortConstsRaw s2, AbortKStubOk env pfx k := fun k hk =>
+        habortK k (by simp [stmtColdAbortConstsRaw, hk])
       let n2 : Var → Bool := fun x => (stmtVarCallFree x s2 (na x) (nb x)).1
       have hSafe1 : ∀ y ry, fl.alloc.lookup y = some ry →
           (stmtVarSafe y (fun x => (x != y) && (fl.alloc.lookup x == some ry))
@@ -2826,7 +2954,7 @@ theorem progExecB_step_lbls {lkm : LinkModel} (env : CodeEnvGen lkm) (L : ProgLa
           | ret _ => simp only [hx] at hlimSeq; rw [hlimSeq] at hlim; exact hlim
       have hres1 := ih b s1 (execBRel_seq_left b s1 s2) (fun b' hb' => hcall b' hb') fl hfl n2 nb tco lm loc
         sp pfx lblId brkLbl retLbl retPc false pre (r2.1 ++ post) hsOk.1 hsArgs.1 hVf1 (by omega) hLeaf1
-        hSafe1 hCallRes1 hCopyScan1 habort01
+        hSafe1 hCallRes1 hCopyScan1 habort01 habortK1
         hb64 hal hlim1 htop hretLbl hbrkLbl (fun h => by cases h) hlink1 st hpc hgp ht5 hsp hs0 hm hf hhdr htco
       rw [execB_seq]
       cases hx1 : execB p b s1 { mem := lm, loc := loc } with
@@ -2850,7 +2978,7 @@ theorem progExecB_step_lbls {lkm : LinkModel} (env : CodeEnvGen lkm) (L : ProgLa
             simp only [lkm.totalSize_append, Nat.add_assoc]
           have hres2 := ih b1 s2 (execBRel_seq_right hb1 s1 s2) (fun b' hb' => hcall b' (by omega))
             fl hfl na nb tco st1.mem st1.loc sp pfx r1.2 brkLbl retLbl retPc isTail (pre ++ r1.1) post hsOk.2 hsArgs.2 hVf2
-            (by omega) hLeaf2 hSafe2 hCallRes2 hCopyScan2 habort02 (by omega) hal hlim2 htop hretLbl hbrkLbl
+            (by omega) hLeaf2 hSafe2 hCallRes2 hCopyScan2 habort02 habortK2 (by omega) hal hlim2 htop hretLbl hbrkLbl
             (fun ht => by rw [hpcEndEq]; exact hTail ht)
             hlink2 r1' (by simpa [lkm.totalSize_append] using hpc1)
             (hpres1.abi.gp.trans hgp) (ht5.of_frameNoS0 hpres1) (hpres1.abi.sp.trans hsp) hs0_1 hm1 hf1 hhdr1
@@ -3063,6 +3191,34 @@ theorem progExecB_step_lbls {lkm : LinkModel} (env : CodeEnvGen lkm) (L : ProgLa
       habort0 (by simp [stmtHasAbort0, h])
     have habort02 : stmtHasAbort0 s2 = true → Abort0StubOk env pfx := fun h =>
       habort0 (by simp [stmtHasAbort0, h])
+    have habortK1 : ∀ k ∈ stmtColdAbortConstsRaw s1, AbortKStubOk env pfx k := fun k hk => by
+      apply habortK k
+      cases s2 with
+      | skip =>
+        dsimp only [stmtColdAbortConstsRaw]
+        cases hab : abortNonZeroConst? s1 with
+        | none => exact hk
+        | some w =>
+          obtain ⟨hs1, _⟩ := eq_abortConst_of_abortNonZeroConst? hab
+          rw [hs1] at hk; cases hk
+      | _ =>
+        cases s1 with
+        | skip => cases hk
+        | _ => exact List.mem_append_left _ hk
+    have habortK2 : ∀ k ∈ stmtColdAbortConstsRaw s2, AbortKStubOk env pfx k := fun k hk => by
+      apply habortK k
+      cases s2 with
+      | skip => cases hk
+      | _ =>
+        cases s1 with
+        | skip =>
+          rw [stmtColdAbortConstsRaw_ite_skip_l c _ (fun h => by cases h)]
+          cases hab : abortNonZeroConst? _ with
+          | none => exact hk
+          | some w =>
+            obtain ⟨hs2, _⟩ := eq_abortConst_of_abortNonZeroConst? hab
+            rw [hs2] at hk; cases hk
+        | _ => exact List.mem_append_right _ hk
     have hSafe1 : ∀ y ry, fl.alloc.lookup y = some ry →
         (stmtVarSafe y (fun x => (x != y) && (fl.alloc.lookup x == some ry))
           (!fl.isLeaf && (ry ∈ leafExtraBank)) s1 (na y) (nb y)).2 = true := fun y ry hly => by
@@ -3078,15 +3234,15 @@ theorem progExecB_step_lbls {lkm : LinkModel} (env : CodeEnvGen lkm) (L : ProgLa
     have hCallRes2 : fl.isLeaf = false → stmtCallResValid fl.alloc s2 = true := fun hnl =>
       (Bool.and_eq_true _ _ |>.mp (by simpa [stmtCallResValid] using hCallRes hnl)).2
     exact prog_ite_step_sim env L p fl hfl b lm loc sp pfx lblId brkLbl retLbl retPc isTail c s1 s2 na nb tco
-      hsOk.1.1 hVfC hsOk.1.2 hsOk.2 hsArgs.1 hsArgs.2 hTmp hLeaf habort0 hb64 hal hlim htop pre post hTail hlink
+      hsOk.1.1 hVfC hsOk.1.2 hsOk.2 hsArgs.1 hsArgs.2 hTmp hLeaf habort0 habortK hb64 hal hlim htop pre post hTail hlink
       st hpc hgp ht5 hsp hs0 hm hf hhdr htco
       (fun lid isT pre1 post1 st1 hs1Ok' hs1Args' hTmp1 hLeaf1 hlim1 hTail1 hlink1 hpc1 hgp1 ht51 hsp1 hs01 hm1 hf1 hhdr1 htco1 =>
         ih b s1 (execBRel_ite_left b c s1 s2) (fun b' hb' => hcall b' hb') fl hfl na nb tco lm loc sp pfx lid
-          brkLbl retLbl retPc isT pre1 post1 hs1Ok' hs1Args' hVf1 hTmp1 hLeaf1 hSafe1 hCallRes1 hCopyScan1 habort01
+          brkLbl retLbl retPc isT pre1 post1 hs1Ok' hs1Args' hVf1 hTmp1 hLeaf1 hSafe1 hCallRes1 hCopyScan1 habort01 habortK1
           hb64 hal hlim1 htop hretLbl hbrkLbl hTail1 hlink1 st1 hpc1 hgp1 ht51 hsp1 hs01 hm1 hf1 hhdr1 htco1)
       (fun lid isT pre2 post2 st2 hs2Ok' hs2Args' hTmp2 hLeaf2 hlim2 hTail2 hlink2 hpc2 hgp2 ht52 hsp2 hs02 hm2 hf2 hhdr2 htco2 =>
         ih b s2 (execBRel_ite_right b c s1 s2) (fun b' hb' => hcall b' hb') fl hfl na nb tco lm loc sp pfx lid
-          brkLbl retLbl retPc isT pre2 post2 hs2Ok' hs2Args' hVf2 hTmp2 hLeaf2 hSafe2 hCallRes2 hCopyScan2 habort02
+          brkLbl retLbl retPc isT pre2 post2 hs2Ok' hs2Args' hVf2 hTmp2 hLeaf2 hSafe2 hCallRes2 hCopyScan2 habort02 habortK2
           hb64 hal hlim2 htop hretLbl hbrkLbl hTail2 hlink2 st2 hpc2 hgp2 ht52 hsp2 hs02 hm2 hf2 hhdr2 htco2)
   | «while» c body =>
     simp only [stmtOkB, Bool.and_eq_true] at hsOk
@@ -3098,6 +3254,8 @@ theorem progExecB_step_lbls {lkm : LinkModel} (env : CodeEnvGen lkm) (L : ProgLa
       by simpa [stmtHasCopyScan] using hCopyScan ht
     have habort0B : stmtHasAbort0 body = true → Abort0StubOk env pfx := fun h =>
       habort0 (by simpa [stmtHasAbort0] using h)
+    have habortKB : ∀ k ∈ stmtColdAbortConstsRaw body, AbortKStubOk env pfx k := fun k hk =>
+      habortK k (by simpa [stmtColdAbortConstsRaw] using hk)
     have hSafeB : ∀ y ry, fl.alloc.lookup y = some ry →
         (stmtVarSafe y (fun x => (x != y) && (fl.alloc.lookup x == some ry))
           (!fl.isLeaf && (ry ∈ leafExtraBank)) body (stmtVarCallFree y (.while c body) (na y) (nb y)).1 (na y)).2 = true :=
@@ -3108,20 +3266,14 @@ theorem progExecB_step_lbls {lkm : LinkModel} (env : CodeEnvGen lkm) (L : ProgLa
       by simpa [stmtCallResValid] using hCallRes hnl
     exact prog_while_step_sim env L p fl hfl b lm loc sp pfx lblId brkLbl retLbl isTail c body na nb tco
       hsOk.1 hVfC hsOk.2 hsArgs hTmp hLeaf hb64 hal hlim htop pre post hlink st hpc hgp ht5 hsp hs0 hm hf hhdr htco
-      (fun preB postB stB hbOk' hbArgs' hTmpB hLeafB hlimB hendLbl hlinkB hpcB hgpB ht5B hspB hs0B hmB hfB hhdrB htcoB =>
-        ih b body (execBRel_while_body b c body) (fun b' hb' => hcall b' hb') fl hfl
-          (fun x => (stmtVarCallFree x (.while c body) (na x) (nb x)).1) na tco lm loc sp pfx
-          (compileCR env.tab fl 0 pfx (lblId + 1) c false s!"{pfx}_endw_{lblId}").2
+      (fun b' hb' lm' loc' preB postB stB hbOk' hbArgs' hTmpB hLeafB hlimB hendLbl hlinkB hpcB hgpB ht5B hspB hs0B hmB hfB hhdrB htcoB =>
+        ih b' body (execBRel_while_body_le hb' c body) (fun b'' hb'' => hcall b'' (by omega)) fl hfl
+          (fun x => (stmtVarCallFree x (.while c body) (na x) (nb x)).1) na tco lm' loc' sp pfx
+          (lblId + 2)
           (some s!"{pfx}_endw_{lblId}") retLbl retPc false preB postB hbOk' hbArgs' hVfB hTmpB hLeafB
-          hSafeB hCallResB hCopyScanB habort0B hb64 hal hlimB htop hretLbl
-          (fun tgt ht => by simp only [Option.some.injEq] at ht; subst ht; exact ⟨_, hendLbl⟩)
+          hSafeB hCallResB hCopyScanB habort0B habortKB (by omega) hal hlimB htop hretLbl
+          hendLbl
           (fun h => by cases h) hlinkB stB hpcB hgpB ht5B hspB hs0B hmB hfB hhdrB htcoB)
-      (fun b1' st2 stLoop hb1' hlimNext hpcLoop hgpLoop ht5Loop hspLoop hs0Loop hmLoop hfLoop hhdrLoop htcoLoop =>
-        ih b1' (.while c body) (execBRel_while_next hb1' c body)
-          (fun b'' hb'' => hcall b'' (by omega)) fl hfl na nb tco st2.mem st2.loc sp pfx lblId brkLbl retLbl retPc isTail
-          pre post (by simp only [stmtOkB, Bool.and_eq_true]; exact hsOk) hsArgs hVf hTmp hLeaf
-          hSafe hCallRes hCopyScan habort0 (by omega) hal hlimNext htop
-          hretLbl hbrkLbl hTail hlink stLoop hpcLoop hgpLoop ht5Loop hspLoop hs0Loop hmLoop hfLoop hhdrLoop htcoLoop)
   | call xs f args =>
     simp only [stmtOkB, Bool.and_eq_true, Option.isSome_iff_exists] at hsOk
     simp only [stmtArgsOkB] at hsArgs
@@ -3181,6 +3333,7 @@ theorem progExecB_step_gen {lkm : LinkModel} (env : CodeEnvGen lkm) (L : ProgLay
         (fl.isLeaf = false → stmtCallResValid fl.alloc s = true) →
         (fl.useT5Gp = true → stmtHasCopyScan s = false) →
         (stmtHasAbort0 s = true → Abort0StubOk env pfx) →
+        (∀ k ∈ stmtColdAbortConstsRaw s, AbortKStubOk env pfx k) →
         b < 2 ^ 64 →
         isAligned sp 8 = true →
         L.stackLimit.toNat + stackNeedB p b s { mem := lm, loc := loc } ≤ sp.toNat →
@@ -3205,12 +3358,12 @@ theorem progExecB_step_gen {lkm : LinkModel} (env : CodeEnvGen lkm) (L : ProgLay
             (fun _ => false) (fun _ => false) tco
             (execB p b s { mem := lm, loc := loc }) := by
   intro b s hcall fl hfl tco lm loc sp pfx lblId brkLbl retLbl retPc isTail pre post
-    hsOk hsArgs hVf hTmp hLeaf hSafe hCallRes hCopyScan habort0 hb64 hal hlim htop hretLbl hbrkLbl hTail hlink
+    hsOk hsArgs hVf hTmp hLeaf hSafe hCallRes hCopyScan habort0 habortK hb64 hal hlim htop hretLbl hbrkLbl hTail hlink
     st hpc hgp ht5 hsp hs0 hm hf hhdr htco
   exact progExecB_step_lbls env L p hpOk hpArgs
     (fun hfl' => let ⟨_, _, _, hl⟩ := ProgFnsLinkedGen.split_fn hFns hfl'; ⟨_, hl⟩)
     b s hcall fl hfl (fun _ => false) (fun _ => false) tco lm loc sp pfx lblId brkLbl retLbl retPc isTail pre post
-    hsOk hsArgs hVf hTmp hLeaf hSafe hCallRes hCopyScan habort0 hb64 hal hlim htop hretLbl hbrkLbl hTail hlink
+    hsOk hsArgs hVf hTmp hLeaf hSafe hCallRes hCopyScan habort0 habortK hb64 hal hlim htop hretLbl hbrkLbl hTail hlink
     st hpc hgp ht5 hsp hs0 hm (hf.toLive_self _) hhdr htco
 
 end ConAgua.RISCV.Compiler

@@ -1330,7 +1330,8 @@ private theorem compileSR_targetsIn (tab : Tab) (fl : FrameLayout) (pfx retLbl :
         t = retLbl ∨ (∃ b, brkLbl = some b ∧ t = b) ∨
         t = errLabel ∨ t = exhaustedLabel ∨ t = abortLabel ∨
         (t = s!"{pfx}_abort0stub" ∧ stmtHasAbort0 s = true) ∨
-        (∃ g, t = fnLabel g ∧ (List.lookup g p).isSome = true) := by
+        (∃ g, t = fnLabel g ∧ (List.lookup g p).isSome = true) ∨
+        (∃ k ∈ stmtColdAbortConstsRaw s, t = abortStubLabel pfx k) := by
   intro s
   induction s with
   | skip => intro _ _ _ _ _ _ hm; cases hm
@@ -1457,11 +1458,11 @@ private theorem compileSR_targetsIn (tab : Tab) (fl : FrameLayout) (pfx retLbl :
         List.mem_cons, List.mem_nil_iff, or_false] at hm
       rcases hm with hm | rfl
       · rcases compileCallArgsR_targetsIn tab fl args t hm with rfl | rfl <;> simp
-      · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨f, rfl, hok.1.1.1⟩))))))
+      · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨f, rfl, hok.1.1.1⟩)))))))
     | none =>
       simp only [hmatch, targetsIn_append, List.mem_append] at hm
       rcases hm with hm | hm
-      · rcases ih1 lblId brkLbl false p t hok.1 hm with h | h | h | h | h | h | ⟨rfl, hab⟩ | h
+      · rcases ih1 lblId brkLbl false p t hok.1 hm with h | h | h | h | h | h | ⟨rfl, hab⟩ | ⟨g, hg, hgl⟩ | ⟨k, hk, rfl⟩
         · exact Or.inl (by simp only [lblNames_append, List.mem_append, h, true_or])
         · simp [h]
         · simp [h]
@@ -1469,8 +1470,9 @@ private theorem compileSR_targetsIn (tab : Tab) (fl : FrameLayout) (pfx retLbl :
         · simp [h]
         · simp [h]
         · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨rfl, by simp [stmtHasAbort0, hab]⟩))))))
-        · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr h))))))
-      · rcases ih2 _ brkLbl isTail p t hok.2 hm with h | h | h | h | h | h | ⟨rfl, hab⟩ | h
+        · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨g, hg, hgl⟩)))))))
+        · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨k, by simp [stmtColdAbortConstsRaw, hk], rfl⟩)))))))
+      · rcases ih2 _ brkLbl isTail p t hok.2 hm with h | h | h | h | h | h | ⟨rfl, hab⟩ | ⟨g, hg, hgl⟩ | ⟨k, hk, rfl⟩
         · exact Or.inl (by simp only [lblNames_append, List.mem_append, h, or_true])
         · simp [h]
         · simp [h]
@@ -1478,7 +1480,8 @@ private theorem compileSR_targetsIn (tab : Tab) (fl : FrameLayout) (pfx retLbl :
         · simp [h]
         · simp [h]
         · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨rfl, by simp [stmtHasAbort0, hab]⟩))))))
-        · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr h))))))
+        · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨g, hg, hgl⟩)))))))
+        · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨k, by simp [stmtColdAbortConstsRaw, hk], rfl⟩)))))))
   | ite cond s1 s2 ih1 ih2 =>
     intro lblId brkLbl isTail p t hok hm
     simp only [stmtOkConst0B, Bool.and_eq_true] at hok
@@ -1492,34 +1495,47 @@ private theorem compileSR_targetsIn (tab : Tab) (fl : FrameLayout) (pfx retLbl :
             simp [stmtHasAbort0, isAbort0Stmt_implies_stmtHasAbort0 hab]⟩))))))
         · exact Or.inl hc
         · simp
-      · simp only [hab, Bool.false_eq_true, ↓reduceIte] at hm ⊢
-        simp only [targetsIn_append, List.mem_append, Asm.lbl, targetsIn_nil,
-          targetsIn_cons_label, List.mem_nil_iff, or_false] at hm
-        rcases hm with hm | hm
-        · rcases compileCR_targetsIn tab fl 0 pfx cond (lblId + 1) false _ t hm with rfl | hc | rfl
-          · exact Or.inl (by simp only [lblNames_append, lblNames_singleton_lbl, List.mem_append, List.mem_singleton]; simp)
-          · exact Or.inl (by simp only [lblNames_append, List.mem_append, hc, true_or])
+      · cases hka : abortNonZeroConst? s1 with
+        | some k =>
+          simp only [hab, Bool.false_eq_true, ↓reduceIte, hka] at hm ⊢
+          rcases compileCR_targetsIn tab fl 0 pfx cond lblId true _ t hm with rfl | hc | rfl
+          · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr
+              ⟨k, by simp [stmtColdAbortConstsRaw, hka], rfl⟩)))))))
+          · exact Or.inl hc
           · simp
-        · rcases ih1 _ brkLbl false p t hok.1.2 hm with h | h | h | h | h | h | ⟨rfl, hab1⟩ | h
-          · exact Or.inl (by simp only [lblNames_append, List.mem_append, h, true_or, or_true])
-          · simp [h]
-          · simp [h]
-          · simp [h]
-          · simp [h]
-          · simp [h]
-          · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨rfl, by simp [stmtHasAbort0, hab1]⟩))))))
-          · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr h))))))
+        | none =>
+          simp only [hab, Bool.false_eq_true, ↓reduceIte, hka] at hm ⊢
+          simp only [targetsIn_append, List.mem_append, Asm.lbl, targetsIn_nil,
+            targetsIn_cons_label, List.mem_nil_iff, or_false] at hm
+          rcases hm with hm | hm
+          · rcases compileCR_targetsIn tab fl 0 pfx cond (lblId + 1) false _ t hm with rfl | hc | rfl
+            · exact Or.inl (by simp only [lblNames_append, lblNames_singleton_lbl, List.mem_append, List.mem_singleton]; simp)
+            · exact Or.inl (by simp only [lblNames_append, List.mem_append, hc, true_or])
+            · simp
+          · rcases ih1 _ brkLbl false p t hok.1.2 hm with h | h | h | h | h | h | ⟨rfl, hab1⟩ | ⟨g, hg, hgl⟩ | ⟨k, hk, rfl⟩
+            · exact Or.inl (by simp only [lblNames_append, List.mem_append, h, true_or, or_true])
+            · simp [h]
+            · simp [h]
+            · simp [h]
+            · simp [h]
+            · simp [h]
+            · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨rfl, by simp [stmtHasAbort0, hab1]⟩))))))
+            · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨g, hg, hgl⟩)))))))
+            · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨k, by simp [stmtColdAbortConstsRaw, hka, hk], rfl⟩)))))))
     by_cases hs1 : s1 = .skip
     · subst hs1
       have hce : compileSR tab fl pfx lblId brkLbl retLbl isTail (.ite cond .skip s2) =
           if isAbort0Stmt s2 then
             compileCR tab fl 0 pfx lblId cond false s!"{pfx}_abort0stub"
-          else
-            let endLbl := s!"{pfx}_endif_{lblId}"
-            let (cc, id1) := compileCR tab fl 0 pfx (lblId + 1) cond true endLbl
-            let (c2, id2) := compileSR tab fl pfx id1 brkLbl retLbl false s2
-            (cc ++ c2 ++ [Asm.lbl endLbl], id2) := by cases s2 with | skip => contradiction | _ => rfl
+          else match abortNonZeroConst? s2 with
+            | some k => compileCR tab fl 0 pfx lblId cond false (abortStubLabel pfx k)
+            | none =>
+              let endLbl := s!"{pfx}_endif_{lblId}"
+              let (cc, id1) := compileCR tab fl 0 pfx (lblId + 1) cond true endLbl
+              let (c2, id2) := compileSR tab fl pfx id1 brkLbl retLbl false s2
+              (cc ++ c2 ++ [Asm.lbl endLbl], id2) := by cases s2 with | skip => contradiction | _ => rfl
       rw [hce] at hm ⊢
+      have hrawL := stmtColdAbortConstsRaw_ite_skip_l cond hs2
       by_cases hab : isAbort0Stmt s2 = true
       · simp only [hab, ↓reduceIte] at hm ⊢
         rcases compileCR_targetsIn tab fl 0 pfx cond lblId false _ t hm with rfl | hc | rfl
@@ -1527,23 +1543,33 @@ private theorem compileSR_targetsIn (tab : Tab) (fl : FrameLayout) (pfx retLbl :
             simp [stmtHasAbort0, isAbort0Stmt_implies_stmtHasAbort0 hab]⟩))))))
         · exact Or.inl hc
         · simp
-      · simp only [hab, Bool.false_eq_true, ↓reduceIte] at hm ⊢
-        simp only [targetsIn_append, List.mem_append, Asm.lbl, targetsIn_nil,
-          targetsIn_cons_label, List.mem_nil_iff, or_false] at hm
-        rcases hm with hm | hm
-        · rcases compileCR_targetsIn tab fl 0 pfx cond (lblId + 1) true _ t hm with rfl | hc | rfl
-          · exact Or.inl (by simp only [lblNames_append, lblNames_singleton_lbl, List.mem_append, List.mem_singleton]; simp)
-          · exact Or.inl (by simp only [lblNames_append, List.mem_append, hc, true_or])
+      · cases hka : abortNonZeroConst? s2 with
+        | some k =>
+          simp only [hab, Bool.false_eq_true, ↓reduceIte, hka] at hm ⊢
+          rcases compileCR_targetsIn tab fl 0 pfx cond lblId false _ t hm with rfl | hc | rfl
+          · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr
+              ⟨k, by rw [hrawL, hka]; simp, rfl⟩)))))))
+          · exact Or.inl hc
           · simp
-        · rcases ih2 _ brkLbl false p t hok.2 hm with h | h | h | h | h | h | ⟨rfl, hab2⟩ | h
-          · exact Or.inl (by simp only [lblNames_append, List.mem_append, h, true_or, or_true])
-          · simp [h]
-          · simp [h]
-          · simp [h]
-          · simp [h]
-          · simp [h]
-          · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨rfl, by simp [stmtHasAbort0, hab2]⟩))))))
-          · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr h))))))
+        | none =>
+          simp only [hab, Bool.false_eq_true, ↓reduceIte, hka] at hm ⊢
+          simp only [targetsIn_append, List.mem_append, Asm.lbl, targetsIn_nil,
+            targetsIn_cons_label, List.mem_nil_iff, or_false] at hm
+          rcases hm with hm | hm
+          · rcases compileCR_targetsIn tab fl 0 pfx cond (lblId + 1) true _ t hm with rfl | hc | rfl
+            · exact Or.inl (by simp only [lblNames_append, lblNames_singleton_lbl, List.mem_append, List.mem_singleton]; simp)
+            · exact Or.inl (by simp only [lblNames_append, List.mem_append, hc, true_or])
+            · simp
+          · rcases ih2 _ brkLbl false p t hok.2 hm with h | h | h | h | h | h | ⟨rfl, hab2⟩ | ⟨g, hg, hgl⟩ | ⟨k, hk, rfl⟩
+            · exact Or.inl (by simp only [lblNames_append, List.mem_append, h, true_or, or_true])
+            · simp [h]
+            · simp [h]
+            · simp [h]
+            · simp [h]
+            · simp [h]
+            · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨rfl, by simp [stmtHasAbort0, hab2]⟩))))))
+            · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨g, hg, hgl⟩)))))))
+            · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨k, by rw [hrawL, hka]; exact hk, rfl⟩)))))))
     have hceGen : (compileSR tab fl pfx lblId brkLbl retLbl isTail (.ite cond s1 s2)).1 =
         (compileCR tab fl 0 pfx (lblId + 1) cond false s!"{pfx}_else_{lblId}").1 ++
         (compileSR tab fl pfx (compileCR tab fl 0 pfx (lblId + 1) cond false s!"{pfx}_else_{lblId}").2 brkLbl retLbl false s1).1 ++
@@ -1553,6 +1579,7 @@ private theorem compileSR_targetsIn (tab : Tab) (fl : FrameLayout) (pfx retLbl :
         [Asm.lbl s!"{pfx}_endif_{lblId}"] := by
       cases s2 with | skip => contradiction | _ => cases s1 with | skip => contradiction | _ => rfl
     rw [hceGen] at hm ⊢
+    have hrawGen := stmtColdAbortConstsRaw_ite_gen cond hs1 hs2
     simp only [targetsIn_append, List.mem_append, or_assoc,
       Asm.lbl, targetsIn_nil, targetsIn_cons_label,
       List.mem_nil_iff, or_false] at hm
@@ -1561,7 +1588,7 @@ private theorem compileSR_targetsIn (tab : Tab) (fl : FrameLayout) (pfx retLbl :
       · exact Or.inl (by simp only [lblNames_append, lblNames_singleton_lbl, List.mem_append, List.mem_singleton]; simp)
       · exact Or.inl (by simp only [lblNames_append, List.mem_append, hc, true_or])
       · simp
-    · rcases ih1 _ brkLbl false p t hok.1.2 hm with h | h | h | h | h | h | ⟨rfl, hab1⟩ | h
+    · rcases ih1 _ brkLbl false p t hok.1.2 hm with h | h | h | h | h | h | ⟨rfl, hab1⟩ | ⟨g, hg, hgl⟩ | ⟨k, hk, rfl⟩
       · exact Or.inl (by simp only [lblNames_append, List.mem_append, h, true_or, or_true])
       · simp [h]
       · simp [h]
@@ -1569,14 +1596,15 @@ private theorem compileSR_targetsIn (tab : Tab) (fl : FrameLayout) (pfx retLbl :
       · simp [h]
       · simp [h]
       · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨rfl, by simp [stmtHasAbort0, hab1]⟩))))))
-      · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr h))))))
+      · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨g, hg, hgl⟩)))))))
+      · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨k, by rw [hrawGen, List.mem_append]; exact Or.inl hk, rfl⟩)))))))
     · split at hj
       · have heq : t = s!"{pfx}_endif_{lblId}" := by
           simpa [Asm.j, targetsIn_cons_j, targetsIn_nil] using hj
         subst heq
         exact Or.inl (by simp only [lblNames_append, lblNames_singleton_lbl, List.mem_append, List.mem_singleton]; simp)
       · cases hj
-    · rcases ih2 _ brkLbl isTail p t hok.2 hm with h | h | h | h | h | h | ⟨rfl, hab2⟩ | h
+    · rcases ih2 _ brkLbl isTail p t hok.2 hm with h | h | h | h | h | h | ⟨rfl, hab2⟩ | ⟨g, hg, hgl⟩ | ⟨k, hk, rfl⟩
       · exact Or.inl (by simp only [lblNames_append, List.mem_append, h, true_or, or_true])
       · simp [h]
       · simp [h]
@@ -1584,16 +1612,36 @@ private theorem compileSR_targetsIn (tab : Tab) (fl : FrameLayout) (pfx retLbl :
       · simp [h]
       · simp [h]
       · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨rfl, by simp [stmtHasAbort0, hab2]⟩))))))
-      · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr h))))))
+      · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨g, hg, hgl⟩)))))))
+      · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨k, by rw [hrawGen, List.mem_append]; exact Or.inr hk, rfl⟩)))))))
   | «while» cond body ih =>
     intro lblId brkLbl _ p t hok hm
     simp only [stmtOkConst0B, Bool.and_eq_true] at hok
     simp only [compileSR, targetsIn_append, List.mem_append, or_assoc,
       Asm.lbl, Asm.beq, Asm.addi, Asm.j,
       targetsIn_nil, targetsIn_cons_label, targetsIn_cons_br, targetsIn_cons_instr, targetsIn_cons_j,
-      List.mem_cons, List.mem_nil_iff, false_or, or_false] at hm
-    rcases hm with hm | hm | rfl | rfl
-    · rcases compileCR_targetsIn tab fl 0 pfx cond (lblId + 1) false _ t hm with rfl | hc | rfl
+      List.mem_cons, List.mem_nil_iff, or_false] at hm
+    rcases hm with rfl | hm | rfl | hm
+    · exact Or.inl (by
+        simp only [compileSR, lblNames_append, Asm.lbl, Asm.beq, Asm.addi, Asm.j,
+          lblNames_cons_label, lblNames_cons_br, lblNames_cons_instr, lblNames_cons_j,
+          lblNames_nil, List.mem_append, List.mem_cons, List.mem_nil_iff, or_false]
+        simp)
+    · rcases ih _ (some _) false p t hok.2 hm with h | h | ⟨b, hb, rfl⟩ | h | h | h | ⟨rfl, hab⟩ | ⟨g, hg, hgl⟩ | ⟨k, hk, rfl⟩
+      · exact Or.inl (by simp only [compileSR, lblNames_append, List.mem_append, h, true_or, or_true])
+      · exact Or.inr (Or.inl h)
+      · cases hb
+        exact Or.inl (by
+          simp only [compileSR, lblNames_append, lblNames_singleton_lbl, List.mem_append, List.mem_singleton]
+          simp)
+      · simp [h]
+      · simp [h]
+      · simp [h]
+      · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨rfl, hab⟩))))))
+      · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨g, hg, hgl⟩)))))))
+      · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨k, hk, rfl⟩)))))))
+    · simp
+    · rcases compileCR_targetsIn tab fl 0 pfx cond _ true _ t hm with rfl | hc | rfl
       · exact Or.inl (by
           simp only [compileSR, lblNames_append, Asm.lbl, Asm.beq, Asm.addi, Asm.j,
             lblNames_cons_label, lblNames_cons_br, lblNames_cons_instr, lblNames_cons_j,
@@ -1601,24 +1649,6 @@ private theorem compileSR_targetsIn (tab : Tab) (fl : FrameLayout) (pfx retLbl :
           simp)
       · exact Or.inl (by simp only [compileSR, lblNames_append, List.mem_append, hc, true_or, or_true])
       · simp
-    · rcases ih _ (some _) false p t hok.2 hm with h | h | ⟨b, hb, rfl⟩ | h | h | h | ⟨rfl, hab⟩ | h
-      · exact Or.inl (by simp only [compileSR, lblNames_append, List.mem_append, h, true_or, or_true])
-      · exact Or.inr (Or.inl h)
-      · cases hb
-        exact Or.inl (by
-          simp only [compileSR, lblNames_append, Asm.lbl, Asm.beq, Asm.addi, Asm.j,
-            lblNames_cons_label, lblNames_cons_br, lblNames_cons_instr, lblNames_cons_j,
-            lblNames_nil, List.mem_append, List.mem_cons, List.mem_nil_iff, or_false]
-          simp)
-      · simp [h]
-      · simp [h]
-      · simp [h]
-      · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨rfl, hab⟩))))))
-      · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr h))))))
-    · simp
-    · exact Or.inl (by
-        simp only [compileSR, lblNames_append, lblNames_singleton_lbl, List.mem_append, List.mem_singleton]
-        simp)
   | brk =>
     intro lblId brkLbl _ _ t hok hm
     simp only [stmtOkConst0B] at hok
@@ -1642,7 +1672,7 @@ private theorem compileSR_targetsIn (tab : Tab) (fl : FrameLayout) (pfx retLbl :
       List.mem_cons, List.mem_nil_iff, or_false] at hm
     rcases hm with hm | rfl
     · rcases compileCallArgsR_targetsIn tab fl args t hm with rfl | rfl <;> simp
-    · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr ⟨f, rfl, hok.1.1⟩))))))
+    · exact Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inr (Or.inl ⟨f, rfl, hok.1.1⟩)))))))
   | abort e =>
     intro _ _ _ _ t _ hm
     dsimp only [compileSR] at hm
@@ -1894,6 +1924,7 @@ private theorem checkerDriver_chip_targetsIn_of_drv (drv : List AsmItem)
     let hasErr := hasBranchTo errLabel prologue || hasBranchTo errLabel bodyCode
     let hasExh := hasBranchTo exhaustedLabel bodyCode
     let hasAb0 := stmtHasAbort0 fd.body
+    let abConsts := stmtColdAbortConsts fd.body
     let needRetarget := hasErr || hasExh
     let errStubLbl := toString pfx ++ toString "_errstub"
     let exhStubLbl := toString pfx ++ toString "_exhstub"
@@ -1907,7 +1938,8 @@ private theorem checkerDriver_chip_targetsIn_of_drv (drv : List AsmItem)
     let coldStubs : List AsmItem :=
       (if needRetarget then [Asm.lbl errStubLbl, Asm.j errLabel] else []) ++
       (if hasExh then [Asm.lbl exhStubLbl, Asm.j exhaustedLabel] else []) ++
-      (if hasAb0 then [Asm.lbl abort0Lbl, Asm.addi AbiReg.a0 AbiReg.zero 0#12, Asm.j abortLabel] else [])
+      (if hasAb0 then [Asm.lbl abort0Lbl, Asm.addi AbiReg.a0 AbiReg.zero 0#12, Asm.j abortLabel] else []) ++
+      coldAbortStubs pfx abConsts
     have hfnEq : compileFn checkerTabMini f fd =
         (if needRetarget then prologue.map rt ++ bodyCode.map rt else prologue ++ bodyCode) ++
           fallthroughZero ++ epilogueCode ++ coldStubs := by
@@ -1927,7 +1959,8 @@ private theorem checkerDriver_chip_targetsIn_of_drv (drv : List AsmItem)
             [Asm.lbl errStubLbl, Asm.j errLabel] else []) ++
          (if hasBranchTo exhaustedLabel (compileSR checkerTabMini fl pfx 0 none epilogue canTailElide fd.body).1 then
             [Asm.lbl exhStubLbl, Asm.j exhaustedLabel] else []) ++
-         (if hasAb0 then [Asm.lbl abort0Lbl, Asm.addi AbiReg.a0 AbiReg.zero 0#12, Asm.j abortLabel] else [])) = _
+         (if hasAb0 then [Asm.lbl abort0Lbl, Asm.addi AbiReg.a0 AbiReg.zero 0#12, Asm.j abortLabel] else []) ++
+         coldAbortStubs pfx abConsts) = _
       rw [hcb']
     rw [hfnEq] at ht ⊢
     have htg_rt : ∀ {o1 n1 o2 : String} {n2? : Option String} {xs : List AsmItem} {x : String},
@@ -2006,8 +2039,9 @@ private theorem checkerDriver_chip_targetsIn_of_drv (drv : List AsmItem)
     have hcoldT : ∀ x ∈ targetsIn coldStubs, x = errLabel ∨ x = exhaustedLabel ∨ x = abortLabel := by
       intro x hx
       dsimp only [coldStubs] at hx
-      rw [targetsIn_append, targetsIn_append, List.mem_append, List.mem_append] at hx
-      rcases hx with (h1 | h2) | h3
+      rw [targetsIn_append, targetsIn_append, targetsIn_append,
+        List.mem_append, List.mem_append, List.mem_append] at hx
+      rcases hx with ((h1 | h2) | h3) | h4
       · split at h1
         · left; simpa [Asm.lbl, Asm.j, targetsIn_cons_label, targetsIn_cons_j, targetsIn_nil] using h1
         · cases h1
@@ -2017,6 +2051,7 @@ private theorem checkerDriver_chip_targetsIn_of_drv (drv : List AsmItem)
       · split at h3
         · right; right; simpa [Asm.lbl, Asm.addi, Asm.j, targetsIn_cons_label, targetsIn_cons_instr, targetsIn_cons_j, targetsIn_nil] using h3
         · cases h3
+      · right; right; exact coldAbortStubs_targetsIn pfx abConsts x h4
     have hmemEpi : epilogue ∈ lblNames epilogueCode := by
       dsimp only [epilogueCode]
       simp only [lblNames_append, lblNames_singleton_lbl, List.mem_append, List.mem_singleton]
@@ -2028,6 +2063,13 @@ private theorem checkerDriver_chip_targetsIn_of_drv (drv : List AsmItem)
         lblNames_cons_label, lblNames_cons_instr, lblNames_cons_j, lblNames_nil,
         List.mem_append, List.mem_cons, List.mem_nil_iff, or_false]
       simp
+    have hmemAbK : ∀ k ∈ stmtColdAbortConstsRaw fd.body, abortStubLabel pfx k ∈ lblNames coldStubs := by
+      intro k hk
+      dsimp only [coldStubs]
+      rw [lblNames_append, List.mem_append]
+      right
+      rw [coldAbortStubs_lblNames, List.mem_map]
+      exact ⟨k, mem_dedupWords.mpr hk, rfl⟩
     simp only [targetsIn_append, List.mem_append, hftT, hepiT, List.mem_nil_iff, or_false] at ht
     rcases ht with ht_main | ht_cold
     · cases hnr : needRetarget with
@@ -2035,7 +2077,7 @@ private theorem checkerDriver_chip_targetsIn_of_drv (drv : List AsmItem)
         simp only [hnr, Bool.false_eq_true, ↓reduceIte, targetsIn_append, List.mem_append] at ht_main
         rcases ht_main with ht_pro | ht_body
         · rw [hproT t ht_pro]; simp
-        · rcases hbodyT ht_body with hb | rfl | ⟨b, hb, _⟩ | rfl | rfl | rfl | ⟨rfl, hab⟩ | ⟨g, hg, hgl⟩
+        · rcases hbodyT ht_body with hb | rfl | ⟨b, hb, _⟩ | rfl | rfl | rfl | ⟨rfl, hab⟩ | ⟨g, hg, hgl⟩ | ⟨k, hk, rfl⟩
           · exact Or.inl (by simp only [Bool.false_eq_true, ↓reduceIte, lblNames_append, List.mem_append, hb, true_or, or_true])
           · exact Or.inl (by simp only [lblNames_append, List.mem_append, hmemEpi, true_or, or_true])
           · cases hb
@@ -2044,6 +2086,7 @@ private theorem checkerDriver_chip_targetsIn_of_drv (drv : List AsmItem)
           · simp
           · exact Or.inl (by rw [lblNames_append, List.mem_append]; exact Or.inr (hmemAb0 hab))
           · exact Or.inr (Or.inr (Or.inr (Or.inr ⟨g, hg, hgl⟩)))
+          · exact Or.inl (by rw [lblNames_append, List.mem_append]; exact Or.inr (hmemAbK k hk))
       | true =>
         have hmemErr : errStubLbl ∈ lblNames coldStubs := by
           dsimp only [coldStubs]
@@ -2069,7 +2112,7 @@ private theorem checkerDriver_chip_targetsIn_of_drv (drv : List AsmItem)
                 List.mem_append, List.mem_cons, List.mem_nil_iff, or_false]
               simp)
         · rcases htg_rt ht_body with ht_body | rfl | ⟨n2, hn2, rfl⟩
-          · rcases hbodyT ht_body with hb | rfl | ⟨b, hb, _⟩ | rfl | rfl | rfl | ⟨rfl, hab⟩ | ⟨g, hg, hgl⟩
+          · rcases hbodyT ht_body with hb | rfl | ⟨b, hb, _⟩ | rfl | rfl | rfl | ⟨rfl, hab⟩ | ⟨g, hg, hgl⟩ | ⟨k, hk, rfl⟩
             · exact Or.inl (by
                 simp only [rt, ↓reduceIte, lblNames_append, lblNames_map_retarget,
                   List.mem_append, hb, true_or, or_true])
@@ -2080,6 +2123,7 @@ private theorem checkerDriver_chip_targetsIn_of_drv (drv : List AsmItem)
             · simp
             · exact Or.inl (by rw [lblNames_append, List.mem_append]; exact Or.inr (hmemAb0 hab))
             · exact Or.inr (Or.inr (Or.inr (Or.inr ⟨g, hg, hgl⟩)))
+            · exact Or.inl (by rw [lblNames_append, List.mem_append]; exact Or.inr (hmemAbK k hk))
           · exact Or.inl (by simp only [lblNames_append, List.mem_append, hmemErr, or_true])
           · have hh : hasExh = true := by
               cases hhb : hasExh with

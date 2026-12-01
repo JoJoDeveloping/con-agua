@@ -963,7 +963,9 @@ theorem compileSR_lbls_spec (tab : Tab) (fl : FrameLayout) (pfx retLbl : String)
       dsimp only [compileSR]
       split
       · exact compileCR_lbls_spec tab fl 0 pfx cond lblId true _
-      · let endLbl := pfx ++ "_endif_" ++ toString lblId
+      · split
+        · exact compileCR_lbls_spec tab fl 0 pfx cond lblId true _
+        let endLbl := pfx ++ "_endif_" ++ toString lblId
         rcases hc : compileCR tab fl 0 pfx (lblId + 1) cond false endLbl with ⟨cc, id1⟩
         rcases h1 : compileSR tab fl pfx id1 brkLbl retLbl false s1 with ⟨c1, id2⟩
         obtain ⟨hleC, hndC, hspC⟩ := compileCR_lbls_spec tab fl 0 pfx cond (lblId + 1) false endLbl
@@ -1002,15 +1004,19 @@ theorem compileSR_lbls_spec (tab : Tab) (fl : FrameLayout) (pfx retLbl : String)
       have hce : compileSR tab fl pfx lblId brkLbl retLbl isTail (.ite cond .skip s2) =
           if isAbort0Stmt s2 then
             compileCR tab fl 0 pfx lblId cond false s!"{pfx}_abort0stub"
-          else
-            let endLbl := s!"{pfx}_endif_{lblId}"
-            let (cc, id1) := compileCR tab fl 0 pfx (lblId + 1) cond true endLbl
-            let (c2, id2) := compileSR tab fl pfx id1 brkLbl retLbl false s2
-            (cc ++ c2 ++ [Asm.lbl endLbl], id2) := by cases s2 with | skip => contradiction | _ => rfl
+          else match abortNonZeroConst? s2 with
+            | some k => compileCR tab fl 0 pfx lblId cond false (abortStubLabel pfx k)
+            | none =>
+              let endLbl := s!"{pfx}_endif_{lblId}"
+              let (cc, id1) := compileCR tab fl 0 pfx (lblId + 1) cond true endLbl
+              let (c2, id2) := compileSR tab fl pfx id1 brkLbl retLbl false s2
+              (cc ++ c2 ++ [Asm.lbl endLbl], id2) := by cases s2 with | skip => contradiction | _ => rfl
       rw [hce]
       split
       · exact compileCR_lbls_spec tab fl 0 pfx cond lblId false _
-      · let endLbl := pfx ++ "_endif_" ++ toString lblId
+      · split
+        · exact compileCR_lbls_spec tab fl 0 pfx cond lblId false _
+        let endLbl := pfx ++ "_endif_" ++ toString lblId
         rcases hc : compileCR tab fl 0 pfx (lblId + 1) cond true endLbl with ⟨cc, id1⟩
         rcases h2 : compileSR tab fl pfx id1 brkLbl retLbl false s2 with ⟨c2, id2⟩
         obtain ⟨hleC, hndC, hspC⟩ := compileCR_lbls_spec tab fl 0 pfx cond (lblId + 1) true endLbl
@@ -1139,68 +1145,95 @@ theorem compileSR_lbls_spec (tab : Tab) (fl : FrameLayout) (pfx retLbl : String)
     intro lblId _ _
     dsimp only [compileSR]
     let loopLbl := pfx ++ "_while_" ++ toString lblId
+    let condLbl := pfx ++ "_while_" ++ toString (lblId + 1)
     let endLbl := pfx ++ "_endw_" ++ toString lblId
-    rcases hc : compileCR tab fl 0 pfx (lblId + 1) cond false endLbl with ⟨cc, id1⟩
-    rcases hb : compileSR tab fl pfx id1 (some endLbl) retLbl false body with ⟨cb, id2⟩
-    obtain ⟨hleC, hndC, hspC⟩ := compileCR_lbls_spec tab fl 0 pfx cond (lblId + 1) false endLbl
-    obtain ⟨hleB, hndB, hspB⟩ := ih id1 (some endLbl) false
-    rw [hc] at hleC hndC hspC; rw [hb] at hleB hndB hspB
-    dsimp only at hleC hndC hspC hleB hndB hspB ⊢
+    rcases hb : compileSR tab fl pfx (lblId + 2) (some endLbl) retLbl false body with ⟨cb, id1⟩
+    rcases hc : compileCR tab fl 0 pfx id1 cond true loopLbl with ⟨cc, id2⟩
+    obtain ⟨hleB, hndB, hspB⟩ := ih (lblId + 2) (some endLbl) false
+    obtain ⟨hleC, hndC, hspC⟩ := compileCR_lbls_spec tab fl 0 pfx cond id1 true loopLbl
+    rw [hb] at hleB hndB hspB; rw [hc] at hleC hndC hspC
+    dsimp only at hleB hndB hspB hleC hndC hspC ⊢
     have hloop : loopLbl = pfx ++ "_" ++ "while" ++ "_" ++ Nat.repr lblId := by
       dsimp only [loopLbl]; change pfx ++ ("_" ++ "while" ++ "_") ++ Nat.repr lblId = _; simp only [String.append_assoc]
+    have hcond : condLbl = pfx ++ "_" ++ "while" ++ "_" ++ Nat.repr (lblId + 1) := by
+      dsimp only [condLbl]; change pfx ++ ("_" ++ "while" ++ "_") ++ Nat.repr (lblId + 1) = _; simp only [String.append_assoc]
     have hend : endLbl = pfx ++ "_" ++ "endw" ++ "_" ++ Nat.repr lblId := by
       dsimp only [endLbl]; change pfx ++ ("_" ++ "endw" ++ "_") ++ Nat.repr lblId = _; simp only [String.append_assoc]
-    have hne : loopLbl ≠ endLbl := by
+    have hlc : loopLbl ≠ condLbl := by
+      intro heq
+      rw [hloop, hcond] at heq
+      have ⟨hk, _⟩ := dynLbl_inj (pfx := pfx) (t₁ := "while") (t₂ := "while")
+        (by simp [dynTags]) (by simp [dynTags]) heq
+      omega
+    have hle : loopLbl ≠ endLbl := by
       intro heq
       rw [hloop, hend] at heq
       have ⟨_, ht⟩ := dynLbl_inj (pfx := pfx) (t₁ := "while") (t₂ := "endw")
         (by simp [dynTags]) (by simp [dynTags]) heq
       simp at ht
-    have hwb : ∀ (r : Reg) (k : BitVec 12) (l1 l2 l3 : String),
-        lblNames [Asm.beq r AbiReg.zero l1, Asm.addi r r k, Asm.j l2, Asm.lbl l3] = [l3] :=
-      fun _ _ _ _ _ => rfl
-    have hlbl : lblNames ([Asm.lbl (toString pfx ++ toString "_while_" ++ toString lblId)] ++
-          cc ++ cb ++
+    have hce : condLbl ≠ endLbl := by
+      intro heq
+      rw [hcond, hend] at heq
+      have ⟨_, ht⟩ := dynLbl_inj (pfx := pfx) (t₁ := "while") (t₂ := "endw")
+        (by simp [dynTags]) (by simp [dynTags]) heq
+      simp at ht
+    have hwb1 : ∀ l1 l2 : String, lblNames [Asm.j l1, Asm.lbl l2] = [l2] := fun _ _ => rfl
+    have hwb2 : ∀ (r : Reg) (k : BitVec 12) (l1 l2 : String),
+        lblNames [Asm.beq r AbiReg.zero l1, Asm.addi r r k, Asm.lbl l2] = [l2] :=
+      fun _ _ _ _ => rfl
+    have hlbl : lblNames ([Asm.j (toString pfx ++ toString "_while_" ++ toString (lblId + 1)),
+           Asm.lbl (toString pfx ++ toString "_while_" ++ toString lblId)] ++
+          cb ++
           [Asm.beq AbiReg.s0 AbiReg.zero exhaustedLabel,
            Asm.addi AbiReg.s0 AbiReg.s0 (-1#12),
-           Asm.j (toString pfx ++ toString "_while_" ++ toString lblId),
-           Asm.lbl (toString pfx ++ toString "_endw_" ++ toString lblId)]) =
-        [loopLbl] ++ lblNames cc ++ lblNames cb ++ [endLbl] := by
-      simp only [lblNames_append, lblNames_singleton_lbl, hwb]; rfl
+           Asm.lbl (toString pfx ++ toString "_while_" ++ toString (lblId + 1))] ++
+          cc ++
+          [Asm.lbl (toString pfx ++ toString "_endw_" ++ toString lblId)]) =
+        [loopLbl] ++ lblNames cb ++ [condLbl] ++ lblNames cc ++ [endLbl] := by
+      simp only [lblNames_append, lblNames_singleton_lbl, hwb1, hwb2]; rfl
     refine ⟨by omega, ?_, ?_⟩
     · rw [hlbl]
-      have hndCB : (lblNames cc ++ lblNames cb).Nodup := by
-        refine nodup_append_disj hndC hndB (fun s hsC hsB => ?_)
-        obtain ⟨t1, ht1, k1, _, hk1hi, heq1⟩ := hspC s hsC
-        obtain ⟨t2, ht2, k2, hk2lo, _, heq2⟩ := hspB s hsB
-        have ⟨hk, _⟩ := dynLbl_inj ht1 ht2 (heq1.symm.trans heq2); omega
-      have hndLCB : ([loopLbl] ++ (lblNames cc ++ lblNames cb)).Nodup := by
-        refine nodup_append_disj (by simp) hndCB (fun s hs1 hs2 => ?_)
+      have hndLB : ([loopLbl] ++ lblNames cb).Nodup := by
+        refine nodup_append_disj (by simp) hndB (fun s hs1 hs2 => ?_)
         simp only [List.mem_singleton] at hs1; subst hs1
-        rcases List.mem_append.mp hs2 with hsC | hsB
-        · obtain ⟨t, ht, k, hklo, _, heq⟩ := hspC _ hsC
-          have ⟨hk, _⟩ := dynLbl_inj ht (t₂ := "while") (by simp [dynTags]) (heq.symm.trans hloop); omega
+        obtain ⟨t, ht, k, hklo, _, heq⟩ := hspB _ hs2
+        have ⟨hk, _⟩ := dynLbl_inj ht (t₂ := "while") (by simp [dynTags]) (heq.symm.trans hloop); omega
+      have hndLBC : ([loopLbl] ++ lblNames cb ++ [condLbl]).Nodup := by
+        refine nodup_append_disj hndLB (by simp) (fun s hs hmem => ?_)
+        simp only [List.mem_singleton] at hmem; subst hmem
+        simp only [List.mem_append, List.mem_singleton] at hs
+        rcases hs with hEq | hsB
+        · exact hlc hEq.symm
         · obtain ⟨t, ht, k, hklo, _, heq⟩ := hspB _ hsB
-          have ⟨hk, _⟩ := dynLbl_inj ht (t₂ := "while") (by simp [dynTags]) (heq.symm.trans hloop); omega
-      have hndLCB' : ([loopLbl] ++ lblNames cc ++ lblNames cb).Nodup := by
-        simpa [List.append_assoc] using hndLCB
-      refine nodup_append_disj hndLCB' (by simp) (fun s hs hmem => ?_)
+          have ⟨hk, _⟩ := dynLbl_inj ht (t₂ := "while") (by simp [dynTags]) (heq.symm.trans hcond); omega
+      have hndLBCC : ([loopLbl] ++ lblNames cb ++ [condLbl] ++ lblNames cc).Nodup := by
+        refine nodup_append_disj hndLBC hndC (fun s hs hsc => ?_)
+        obtain ⟨t2, ht2, k2, hk2lo, _, heq2⟩ := hspC s hsc
+        simp only [List.mem_append, List.mem_singleton] at hs
+        rcases hs with (rfl | hsB) | rfl
+        · have ⟨hk, _⟩ := dynLbl_inj (t₁ := "while") (by simp [dynTags]) ht2 (hloop.symm.trans heq2); omega
+        · obtain ⟨t1, ht1, k1, _, hk1hi, heq1⟩ := hspB _ hsB
+          have ⟨hk, _⟩ := dynLbl_inj ht1 ht2 (heq1.symm.trans heq2); omega
+        · have ⟨hk, _⟩ := dynLbl_inj (t₁ := "while") (by simp [dynTags]) ht2 (hcond.symm.trans heq2); omega
+      refine nodup_append_disj hndLBCC (by simp) (fun s hs hmem => ?_)
       simp only [List.mem_singleton] at hmem; subst hmem
       simp only [List.mem_append, List.mem_singleton] at hs
-      rcases hs with (hEq | hsC) | hsB
-      · exact hne hEq.symm
-      · obtain ⟨t, ht, k, hklo, _, heq⟩ := hspC _ hsC
-        have ⟨hk, _⟩ := dynLbl_inj ht (t₂ := "endw") (by simp [dynTags]) (heq.symm.trans hend); omega
+      rcases hs with ((hEq | hsB) | hEq) | hsC
+      · exact hle hEq.symm
       · obtain ⟨t, ht, k, hklo, _, heq⟩ := hspB _ hsB
+        have ⟨hk, _⟩ := dynLbl_inj ht (t₂ := "endw") (by simp [dynTags]) (heq.symm.trans hend); omega
+      · exact hce hEq.symm
+      · obtain ⟨t, ht, k, hklo, _, heq⟩ := hspC _ hsC
         have ⟨hk, _⟩ := dynLbl_inj ht (t₂ := "endw") (by simp [dynTags]) (heq.symm.trans hend); omega
     · intro s hs
       rw [hlbl] at hs
       simp only [List.mem_append, List.mem_singleton] at hs
-      rcases hs with ((rfl | hsC) | hsB) | rfl
+      rcases hs with (((rfl | hsB) | rfl) | hsC) | rfl
       · exact ⟨"while", by simp [dynTags], lblId, Nat.le_refl _, by omega, hloop⟩
-      · obtain ⟨t, ht, k, hk1, hk2, heq⟩ := hspC s hsC
-        exact ⟨t, ht, k, by omega, by omega, heq⟩
       · obtain ⟨t, ht, k, hk1, hk2, heq⟩ := hspB s hsB
+        exact ⟨t, ht, k, by omega, by omega, heq⟩
+      · exact ⟨"while", by simp [dynTags], lblId + 1, by omega, by omega, hcond⟩
+      · obtain ⟨t, ht, k, hk1, hk2, heq⟩ := hspC s hsC
         exact ⟨t, ht, k, by omega, hk2, heq⟩
       · exact ⟨"endw", by simp [dynTags], lblId, Nat.le_refl _, by omega, hend⟩
   | copy64 d di src si n =>
@@ -1334,10 +1367,14 @@ end CompileSRLblsSpec
 def fixedFnSuffixes : List String :=
   ["", "_ret0", "_epilogue", "_errstub", "_exhstub", "_abort0stub"]
 
+/-- All dynamic label tags emitted inside functions (in-body plus cold abort stubs). -/
+def allDynTags : List String :=
+  "abort" :: dynTags
+
 /-- Valid suffixes of `"fn_" ++ f` for any label inside `compileFn tab f fd`. -/
 def ValidFnSuffix (suff : String) : Prop :=
   suff ∈ fixedFnSuffixes ∨
-    ∃ tag ∈ dynTags, ∃ k : Nat, suff = "_" ++ tag ++ "_" ++ Nat.repr k
+    ∃ tag ∈ allDynTags, ∃ k : Nat, suff = "_" ++ tag ++ "_" ++ Nat.repr k
 
 private theorem fixed_append_ne_dyn {fa fb suf tag : String} {k : Nat}
     (hs : suf ∈ fixedFnSuffixes) (hne : suf ≠ "")
@@ -1386,7 +1423,7 @@ private theorem fixed_append_ne_dyn {fa fb suf tag : String} {k : Nat}
       subst h'; simp at hd0
 
 private theorem fixedFnSuffix_ne_dyn {suf : String} (hs : suf ∈ fixedFnSuffixes)
-    {tag : String} (_ht : tag ∈ dynTags) (k : Nat) :
+    {tag : String} (_ht : tag ∈ allDynTags) (k : Nat) :
     suf ≠ "_" ++ tag ++ "_" ++ Nat.repr k := by
   intro heq
   by_cases hne : suf = ""
@@ -1394,6 +1431,17 @@ private theorem fixedFnSuffix_ne_dyn {suf : String} (hs : suf ∈ fixedFnSuffixe
     have h0 := congrArg String.toList heq
     simp [String.toList_append] at h0
   · exact fixed_append_ne_dyn (fa := "") (fb := "") hs hne (by simpa using congrArg String.toList heq)
+
+private theorem abort_not_mem_dynTags : "abort" ∉ dynTags := by decide
+
+private theorem abortStubLabel_inj (pfx : String) :
+    Function.Injective (abortStubLabel pfx) := by
+  intro k₁ k₂ heq
+  have hchars : (pfx ++ "_abort_").toList ++ (Nat.repr k₁.toNat).toList =
+      (pfx ++ "_abort_").toList ++ (Nat.repr k₂.toNat).toList := by
+    simpa [abortStubLabel, String.toList_append, List.append_assoc] using congrArg String.toList heq
+  have hrep := String.toList_inj.mp (List.append_cancel_left hchars)
+  exact UInt64.eq_of_toBitVec_eq (BitVec.eq_of_toNat_eq (nat_repr_inj hrep))
 
 theorem lblNames_map_retarget (o1 n1 o2 : String) (n2? : Option String)
     (xs : List AsmItem) :
@@ -1428,7 +1476,7 @@ theorem compileFn_lbls_spec (tab : Tab) (f : FnName) (fd : FunDecl) :
     have hc : pfx.toList ++ suf.toList = pfx.toList ++ ("_" ++ tag ++ "_" ++ Nat.repr k).toList := by
       simpa [String.toList_append] using congrArg String.toList heq
     have hsf := String.toList_inj.mp (List.append_cancel_left hc)
-    exact fixedFnSuffix_ne_dyn hsuf htag k hsf
+    exact fixedFnSuffix_ne_dyn hsuf (List.mem_cons_of_mem _ htag) k hsf
   let framePush : List AsmItem :=
     if fl.frameBytes == 0 then []
     else
@@ -1446,12 +1494,14 @@ theorem compileFn_lbls_spec (tab : Tab) (f : FnName) (fd : FunDecl) :
   let hasErr := hasBranchTo errLabel prologue || hasBranchTo errLabel bodyCode
   let hasExh := hasBranchTo exhaustedLabel bodyCode
   let hasAb0 := stmtHasAbort0 fd.body
+  let abConsts := stmtColdAbortConsts fd.body
   let needRetarget := hasErr || hasExh
   let tailLbls : List String :=
     [pfx ++ "_ret0", pfx ++ "_epilogue"] ++
       (if needRetarget then [pfx ++ "_errstub"] else []) ++
       (if hasExh then [pfx ++ "_exhstub"] else []) ++
       (if hasAb0 then [pfx ++ "_abort0stub"] else [])
+  let abLbls : List String := abConsts.map (abortStubLabel pfx)
   have hpushLbl : lblNames framePush = [] := by
     dsimp only [framePush]
     split
@@ -1473,7 +1523,7 @@ theorem compileFn_lbls_spec (tab : Tab) (f : FnName) (fd : FunDecl) :
     · exact lblNames_of_allInstrs (copyTempsToResultsR_allInstrs _ _ _ _)
     · rfl
   have htotal : lblNames (compileFn tab f fd) =
-      [pfx] ++ lblNames bodyCode ++ tailLbls := by
+      [pfx] ++ lblNames bodyCode ++ tailLbls ++ abLbls := by
     have hb' : compileSR tab fl (fnLabel f) 0 none
         (toString (fnLabel f) ++ toString "_epilogue") (!stmtMayFallthrough fd.body) fd.body =
         (bodyCode, idEnd) := hb
@@ -1487,7 +1537,8 @@ theorem compileFn_lbls_spec (tab : Tab) (f : FnName) (fd : FunDecl) :
         ([Asm.lbl (toString (fnLabel f) ++ toString "_epilogue")] ++ framePopItems fl ++ [Asm.ret]) ++
         ((if needRetarget then [Asm.lbl (toString (fnLabel f) ++ toString "_errstub"), Asm.j errLabel] else []) ++
          (if hasExh then [Asm.lbl (toString (fnLabel f) ++ toString "_exhstub"), Asm.j exhaustedLabel] else []) ++
-         (if hasAb0 then [Asm.lbl (toString (fnLabel f) ++ toString "_abort0stub"), Asm.addi AbiReg.a0 AbiReg.zero 0#12, Asm.j abortLabel] else [])) := by
+         (if hasAb0 then [Asm.lbl (toString (fnLabel f) ++ toString "_abort0stub"), Asm.addi AbiReg.a0 AbiReg.zero 0#12, Asm.j abortLabel] else []) ++
+         coldAbortStubs pfx abConsts) := by
       dsimp only [compileFn]
       change (if (hasBranchTo errLabel prologue ||
           hasBranchTo errLabel (compileSR tab fl (fnLabel f) 0 none (toString (fnLabel f) ++ toString "_epilogue") (!stmtMayFallthrough fd.body) fd.body).1 ||
@@ -1507,7 +1558,8 @@ theorem compileFn_lbls_spec (tab : Tab) (f : FnName) (fd : FunDecl) :
           [Asm.lbl (toString (fnLabel f) ++ toString "_errstub"), Asm.j errLabel] else []) ++
        (if hasBranchTo exhaustedLabel (compileSR tab fl (fnLabel f) 0 none (toString (fnLabel f) ++ toString "_epilogue") (!stmtMayFallthrough fd.body) fd.body).1 then
           [Asm.lbl (toString (fnLabel f) ++ toString "_exhstub"), Asm.j exhaustedLabel] else []) ++
-       (if hasAb0 then [Asm.lbl (toString (fnLabel f) ++ toString "_abort0stub"), Asm.addi AbiReg.a0 AbiReg.zero 0#12, Asm.j abortLabel] else [])) = _
+       (if hasAb0 then [Asm.lbl (toString (fnLabel f) ++ toString "_abort0stub"), Asm.addi AbiReg.a0 AbiReg.zero 0#12, Asm.j abortLabel] else []) ++
+       coldAbortStubs pfx abConsts) = _
       rw [hb']
     rw [hfnEq]
     have hmain : lblNames (if needRetarget = true then
@@ -1529,9 +1581,11 @@ theorem compileFn_lbls_spec (tab : Tab) (f : FnName) (fd : FunDecl) :
         [Asm.lbl (toString (fnLabel f) ++ toString "_abort0stub"), Asm.addi AbiReg.a0 AbiReg.zero 0#12, Asm.j abortLabel] else []) =
         (if hasAb0 then [pfx ++ "_abort0stub"] else []) := by
       split <;> rfl
+    have hstub4 : lblNames (coldAbortStubs pfx abConsts) = abLbls :=
+      coldAbortStubs_lblNames pfx abConsts
     have hret : lblNames [Asm.ret] = [] := rfl
     simp only [lblNames_append, hmain, hftLbl, lblNames_of_allInstrs (framePopItems_allInstrs fl),
-      hret, hstub1, hstub2, hstub3, lblNames_singleton_lbl, List.append_nil]
+      hret, hstub1, hstub2, hstub3, hstub4, lblNames_singleton_lbl, List.append_nil]
     simp only [List.append_assoc, tailLbls]
     rfl
   have hsub : ∀ {a b c : List String}, (a ++ c).Nodup → b.Nodup → (∀ x ∈ a ++ c, x ∉ b) →
@@ -1565,30 +1619,69 @@ theorem compileFn_lbls_spec (tab : Tab) (f : FnName) (fd : FunDecl) :
     exact (((List.Sublist.refl _).append hs1).append hs2).append hs3
   refine ⟨?_, ?_⟩
   · rw [htotal]
-    refine hsub (a := [pfx]) (b := lblNames bodyCode) (c := tailLbls) ?_ hndBody ?_
-    · have hinj : Function.Injective (fun s => pfx ++ s) := fun s₁ s₂ heq => by
-        have hchars : pfx.toList ++ s₁.toList = pfx.toList ++ s₂.toList := by
-          simpa [String.toList_append] using congrArg String.toList heq
-        exact String.toList_inj.mp (List.append_cancel_left hchars)
-      have hndAll : (fixedFnSuffixes.map (pfx ++ ·)).Nodup :=
-        nodup_map_inj hinj (by decide : fixedFnSuffixes.Nodup)
-      exact hndAll.sublist hsublist
-    · intro x hx hxb
-      exact hfixedMem x (hsublist.subset hx) hxb
+    have hndMain : ([pfx] ++ lblNames bodyCode ++ tailLbls).Nodup := by
+      refine hsub (a := [pfx]) (b := lblNames bodyCode) (c := tailLbls) ?_ hndBody ?_
+      · have hinj : Function.Injective (fun s => pfx ++ s) := fun s₁ s₂ heq => by
+          have hchars : pfx.toList ++ s₁.toList = pfx.toList ++ s₂.toList := by
+            simpa [String.toList_append] using congrArg String.toList heq
+          exact String.toList_inj.mp (List.append_cancel_left hchars)
+        have hndAll : (fixedFnSuffixes.map (pfx ++ ·)).Nodup :=
+          nodup_map_inj hinj (by decide : fixedFnSuffixes.Nodup)
+        exact hndAll.sublist hsublist
+      · intro x hx hxb
+        exact hfixedMem x (hsublist.subset hx) hxb
+    have hndAb : abLbls.Nodup :=
+      nodup_map_inj (abortStubLabel_inj pfx) (dedupWords_nodup _)
+    have habFixed : ∀ x ∈ fixedFnSuffixes.map (pfx ++ ·), x ∉ abLbls := by
+      intro x hx hxAb
+      simp only [List.mem_map] at hx
+      obtain ⟨suf, hsuf, rfl⟩ := hx
+      obtain ⟨k, _, heq⟩ := List.mem_map.mp hxAb
+      have hc : pfx.toList ++ suf.toList = pfx.toList ++ ("_" ++ "abort" ++ "_" ++ Nat.repr k.toNat).toList := by
+        simpa [abortStubLabel, String.toList_append, String.append_assoc] using congrArg String.toList heq.symm
+      have hsf := String.toList_inj.mp (List.append_cancel_left hc)
+      exact fixedFnSuffix_ne_dyn hsuf List.mem_cons_self k.toNat hsf
+    have habBody : ∀ x ∈ lblNames bodyCode, x ∉ abLbls := by
+      intro x hx hxAb
+      obtain ⟨tag, htag, k1, _, _, heq1⟩ := hspBody x hx
+      obtain ⟨k2, _, heq2⟩ := List.mem_map.mp hxAb
+      have hc : (pfx ++ "_" ++ tag ++ "_" ++ Nat.repr k1).toList =
+          (pfx ++ "_" ++ "abort" ++ "_" ++ Nat.repr k2.toNat).toList := by
+        have : pfx ++ "_" ++ tag ++ "_" ++ Nat.repr k1 = abortStubLabel pfx k2 := heq1.symm.trans heq2.symm
+        simpa [abortStubLabel, String.append_assoc] using congrArg String.toList this
+      have hc' : (pfx.toList ++ ('_' :: tag.toList)) ++ '_' :: (Nat.repr k1).toList =
+          (pfx.toList ++ ('_' :: "abort".toList)) ++ '_' :: (Nat.repr k2.toNat).toList := by
+        simpa [String.toList_append, List.append_assoc] using hc
+      obtain ⟨htagEq, _⟩ := list_eq_append_sep_right
+        (nat_repr_not_mem_underscore k1) (nat_repr_not_mem_underscore k2.toNat) hc'
+      have htag' : tag = "abort" := by
+        have hcons := List.append_cancel_left htagEq
+        exact String.toList_inj.mp (List.cons.inj hcons).2
+      subst htag'
+      exact abort_not_mem_dynTags htag
+    exact nodup_append_disj hndMain hndAb (fun x hx hxAb => by
+      simp only [List.mem_append] at hx
+      rcases hx with (hxP | hxB) | hxT
+      · exact habFixed x (hsublist.subset (List.mem_append_left _ hxP)) hxAb
+      · exact habBody x hxB hxAb
+      · exact habFixed x (hsublist.subset (List.mem_append_right _ hxT)) hxAb)
   · intro s hs
     rw [htotal] at hs
     simp only [List.mem_append] at hs
-    rcases hs with (hsP | hsB) | hsT
+    rcases hs with ((hsP | hsB) | hsT) | hsAb
     · have hmem : s ∈ fixedFnSuffixes.map (pfx ++ ·) := hsublist.subset (List.mem_append_left _ hsP)
       rw [List.mem_map] at hmem
       obtain ⟨suf, hsuf, rfl⟩ := hmem
       exact ⟨suf, Or.inl hsuf, rfl⟩
     · obtain ⟨tag, htag, k, _, _, heq⟩ := hspBody s hsB
-      exact ⟨"_" ++ tag ++ "_" ++ Nat.repr k, Or.inr ⟨tag, htag, k, rfl⟩, by simpa [String.append_assoc] using heq⟩
+      exact ⟨"_" ++ tag ++ "_" ++ Nat.repr k, Or.inr ⟨tag, List.mem_cons_of_mem _ htag, k, rfl⟩, by simpa [String.append_assoc] using heq⟩
     · have hmem : s ∈ fixedFnSuffixes.map (pfx ++ ·) := hsublist.subset (List.mem_append_right _ hsT)
       rw [List.mem_map] at hmem
       obtain ⟨suf, hsuf, rfl⟩ := hmem
       exact ⟨suf, Or.inl hsuf, rfl⟩
+    · obtain ⟨k, _, rfl⟩ := List.mem_map.mp hsAb
+      exact ⟨"_abort_" ++ Nat.repr k.toNat, Or.inr ⟨"abort", List.mem_cons_self, k.toNat, rfl⟩,
+        by simp [abortStubLabel, fnLabel, pfx, String.append_assoc]⟩
 
 /-! ### Disjointness Across Distinct Safe Function Names -/
 
@@ -1601,7 +1694,7 @@ private def fixedSufRev : List (List Char) :=
   ["_ret0", "_epilogue", "_errstub", "_exhstub", "_abort0stub"].map (fun s => s.toList.reverse)
 
 private def dynTagRev : List (List Char) :=
-  ["_and_", "_or_", "_else_", "_endif_", "_while_", "_endw_",
+  ["_abort_", "_and_", "_or_", "_else_", "_endif_", "_while_", "_endw_",
    "_c64_", "_c64_done_", "_c8w_", "_c8w_done_", "_scan_", "_scan_done_"].map (fun s => s.toList.reverse)
 
 private def dropDigitsRev : List Char → Bool → List Char × Bool
@@ -1730,8 +1823,8 @@ private theorem fnCharsSafeFast_no_suffix {f suff : String}
       refine ⟨("_" ++ tag ++ "_").toList.reverse, ?_, hpre⟩
       simp only [dynTagRev, List.mem_map]
       refine ⟨"_" ++ tag ++ "_", ?_, rfl⟩
-      simp only [dynTags, List.mem_cons, List.not_mem_nil, or_false] at htag
-      rcases htag with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
+      simp only [allDynTags, dynTags, List.mem_cons, List.not_mem_nil, or_false] at htag
+      rcases htag with rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl | rfl <;>
         simp
     by_cases hfixAny : fixedSufRev.any (fun sr => isPrefixChars sr f.toList.reverse) = true
     · rw [hfixAny] at hfn; cases hfn
@@ -1741,14 +1834,14 @@ private theorem fnCharsSafeFast_no_suffix {f suff : String}
       rw [htagEnd] at htrP
       exact Bool.false_ne_true ((hfn tr htrM).symm.trans htrP)
 
-private theorem tag_no_underscore_suffix {t₁ t₂ : String} (ht1 : t₁ ∈ dynTags) (ht2 : t₂ ∈ dynTags)
+private theorem tag_no_underscore_suffix {t₁ t₂ : String} (ht1 : t₁ ∈ allDynTags) (ht2 : t₂ ∈ allDynTags)
     {xs₁ xs₂ : List Char} (heq : xs₁ ++ ('_' :: t₁.toList) = xs₂ ++ ('_' :: t₂.toList)) :
     t₁ = t₂ := by
   have hrev := congrArg List.reverse heq
   have hrev' : ('_' :: t₁.toList).reverse ++ xs₁.reverse =
       ('_' :: t₂.toList).reverse ++ xs₂.reverse := by
     simpa [List.reverse_append, List.reverse_cons, List.append_assoc] using hrev
-  have hcheck : dynTags.all (fun a => dynTags.all (fun b =>
+  have hcheck : allDynTags.all (fun a => allDynTags.all (fun b =>
       a == b || (!isPrefixChars ('_' :: a.toList).reverse ('_' :: b.toList).reverse &&
                  !isPrefixChars ('_' :: b.toList).reverse ('_' :: a.toList).reverse))) = true := by
     decide

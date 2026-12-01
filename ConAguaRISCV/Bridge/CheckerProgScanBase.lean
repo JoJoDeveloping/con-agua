@@ -148,7 +148,7 @@ def stmtArgsAndRomsOk (t rt : L.Compiler.NTree) (romOk : List UInt8 → Bool) : 
 
 /-- Witness list containing all distinct ROM slices used in `checkerProg` & `checkerProgI`. -/
 def checkerAllowedRoms : List (List UInt8) :=
-  ([3, 200, 609, 712, 982, 1137, 1138, 1139, 1377, 1563, 1873] : List Nat).flatMap fun i =>
+  ([3, 200, 609, 712, 982, 1137, 1138, 1139, 1377, 1563, 1874] : List Nat).flatMap fun i =>
     match L.Checker.checkerProgI[i]? with
     | some p => L.Compiler.Stmt.roms p.2.body
     | none => []
@@ -169,7 +169,7 @@ private meta def bytes256ToExpr (bs : List UInt8) : Lean.Expr :=
 private meta def evalRomsExpr : TermElabM Lean.Expr := do
   let ty := mkApp (Lean.mkConst ``List [0]) (Lean.mkConst ``UInt8)
   let rs : List (List UInt8) :=
-    ([3, 200, 609, 712, 982, 1137, 1138, 1139, 1377, 1563, 1873] : List Nat).flatMap fun i =>
+    ([3, 200, 609, 712, 982, 1137, 1138, 1139, 1377, 1563, 1874] : List Nat).flatMap fun i =>
       match L.Checker.checkerProgI[i]? with
       | some p => L.Compiler.Stmt.roms p.2.body
       | none => []
@@ -180,7 +180,7 @@ private meta def evalRomsWithLenExpr : TermElabM Lean.Expr := do
   let listTy := mkApp (Lean.mkConst ``List [0]) (Lean.mkConst ``UInt8)
   let pairTy := mkApp2 (Lean.mkConst ``Prod [0, 0]) (Lean.mkConst ``Nat) listTy
   let rs : List (List UInt8) :=
-    ([3, 200, 609, 712, 982, 1137, 1138, 1139, 1377, 1563, 1873] : List Nat).flatMap fun i =>
+    ([3, 200, 609, 712, 982, 1137, 1138, 1139, 1377, 1563, 1874] : List Nat).flatMap fun i =>
       match L.Checker.checkerProgI[i]? with
       | some p => L.Compiler.Stmt.roms p.2.body
       | none => []
@@ -379,7 +379,7 @@ def fixedSufRevL : List (List Char) :=
   ["_ret0", "_epilogue", "_errstub", "_exhstub", "_abort0stub"].map (fun s => s.toList.reverse)
 
 def dynTagRevL : List (List Char) :=
-  ["_and_", "_or_", "_else_", "_endif_", "_while_", "_endw_",
+  ["_abort_", "_and_", "_or_", "_else_", "_endif_", "_while_", "_endw_",
    "_c64_", "_c64_done_", "_c8w_", "_c8w_done_", "_scan_", "_scan_done_"].map (fun s => s.toList.reverse)
 
 def dropDigitsRevL : List Char → Bool → List Char × Bool

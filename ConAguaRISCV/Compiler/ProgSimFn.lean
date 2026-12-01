@@ -1216,6 +1216,7 @@ private theorem compileFn_core_sim {lkm lkm' : LinkModel} (env : CodeEnvGen lkm)
     (hutEq : fl.usedTemps = usedTempsStmtR fl.isLeaf fl.alloc fd.body)
     (hCopyScan : fl.useT5Gp = true → stmtHasCopyScan fd.body = false)
     (habort0 : stmtHasAbort0 fd.body = true → Abort0StubOk env (fnLabel f))
+    (habortK : ∀ k ∈ stmtColdAbortConstsRaw fd.body, AbortKStubOk env (fnLabel f) k)
     (hflook : p.lookup f = some fd)
     (prePad postPad preBodyRt bodyCodeRt postStub : List AsmItem)
     (hlinkPad : lkm'.linkSpec (prePad ++ (fnPrologueAsmR f fd fl ++
@@ -1343,10 +1344,11 @@ private theorem compileFn_core_sim {lkm lkm' : LinkModel} (env : CodeEnvGen lkm)
   let tco : TcoCtx := ⟨retPc, callerRa, fun r => st.getReg r, hraAl⟩
   have htcoCL : TcoStateOk fl sp' tco stCL := ⟨hraLeafCL, hraSlotCL, hcalUnsavedCL, hcalSavedCL⟩
   have habort0' : stmtHasAbort0 fd.body = true → Abort0StubOk env' pfx := habort0
+  have habortK' : ∀ k ∈ stmtColdAbortConstsRaw fd.body, AbortKStubOk env' pfx k := habortK
   have hbody := progExecB_step_lbls env' L p hpOk hpArgs hFnLbls b fd.body hcall' fl hfl
     (fun _ => false) (fun _ => false) tco m (Locals.init vs)
     sp' pfx 0 none epilogue (lkm.totalSize (preBodyRt ++ bodyCodeRt ++ fallCode)) canTailElide preBody postPad
-    hfdOk hfdArgs hVfBody (Nat.le_of_eq hutEq.symm) hLeafFn hSafeBody hCallResBody hCopyScan habort0'
+    hfdOk hfdArgs hVfBody (Nat.le_of_eq hutEq.symm) hLeafFn hSafeBody hCallResBody hCopyScan habort0' habortK'
     hb64 halSp' (by rw [hsp'ToNat]; omega) htopSp'
     hepiLbl (fun _ h => by cases h) hTailBody hlinkBody stCL hpcBody hgpCL ht5CL hspCL hs0CL hmCL hfCL hhdrCL htcoCL
   have hpresPreTramp : PreservedTramp st stCL := ⟨hgpCL.trans hgp.symm, hs2CL⟩
@@ -1565,6 +1567,7 @@ private theorem compileFnWith_of_body_sim {lkm : LinkModel} (env : CodeEnvGen lk
   let hasErr := hasBranchTo errLabel prologue || hasBranchTo errLabel bodyCode
   let hasExh := hasBranchTo exhaustedLabel bodyCode
   let hasAb0 := stmtHasAbort0 fd.body
+  let abConsts := stmtColdAbortConsts fd.body
   let needRetarget := hasErr || hasExh
   let exhSub? : Option String := if hasExh then some exhStubLbl else none
   let rt := retargetColdItem errLabel errStubLbl exhaustedLabel exhSub?
@@ -1574,27 +1577,42 @@ private theorem compileFnWith_of_body_sim {lkm : LinkModel} (env : CodeEnvGen lk
   let coldStubs :=
     (if needRetarget then [Asm.lbl errStubLbl, Asm.j errLabel] else []) ++
     (if hasExh then [Asm.lbl exhStubLbl, Asm.j exhaustedLabel] else []) ++
-    (if hasAb0 then [Asm.lbl abort0Lbl, Asm.addi AbiReg.a0 AbiReg.zero 0#12, Asm.j abortLabel] else [])
+    (if hasAb0 then [Asm.lbl abort0Lbl, Asm.addi AbiReg.a0 AbiReg.zero 0#12, Asm.j abortLabel] else []) ++
+    coldAbortStubs pfx abConsts
   let postStub := coldStubs ++ postFn
   have hcfDecomp : compileFnWith (allocOf f fd) env.tab f fd =
       (if needRetarget then (prologue ++ bodyCode).map rt else prologue ++ bodyCode) ++
         fallCode ++ epiCode ++ coldStubs := by
     have hrt_eq : retargetBranchItem errLabel errStubLbl exhaustedLabel exhSub? = rt := by
       funext it; cases it <;> rfl
-    simp only [compileFnWith, fnPrologueAsmR, prologue, bodyCode, hasErr, hasExh, hasAb0, needRetarget, exhSub?,
-      fallCode, epiCode, coldStubs, fl, pfx, epilogueZero, epilogue, errStubLbl, exhStubLbl, abort0Lbl,
-      hrt_eq, List.map_append, List.append_assoc]
+    simp only [compileFnWith, fnPrologueAsmR, prologue, bodyCode, hasErr, hasExh, hasAb0, abConsts,
+      needRetarget, exhSub?, fallCode, epiCode, coldStubs, fl, pfx, epilogueZero, epilogue,
+      errStubLbl, exhStubLbl, abort0Lbl, hrt_eq, List.map_append, List.append_assoc]
   have habort0 : stmtHasAbort0 fd.body = true → Abort0StubOk env pfx := fun hab => by
     have hlinkAb : lkm.linkSpec ((preFn ++
         (if needRetarget then (prologue ++ bodyCode).map rt else prologue ++ bodyCode) ++
         fallCode ++ epiCode ++
         (if needRetarget then [Asm.lbl errStubLbl, Asm.j errLabel] else []) ++
         (if hasExh then [Asm.lbl exhStubLbl, Asm.j exhaustedLabel] else [])) ++
-        [Asm.lbl abort0Lbl, Asm.addi AbiReg.a0 AbiReg.zero 0#12, Asm.j abortLabel] ++ postFn) =
+        [Asm.lbl abort0Lbl, Asm.addi AbiReg.a0 AbiReg.zero 0#12, Asm.j abortLabel] ++
+        (coldAbortStubs pfx abConsts ++ postFn)) =
         .ok (env.code, env.labels) := by
       rw [hcfDecomp] at hlinkFn
       simpa [coldStubs, hasAb0, hab, List.append_assoc] using hlinkFn
-    exact abort0Stub_sim env pfx _ postFn hlinkAb
+    exact abort0Stub_sim env pfx _ (coldAbortStubs pfx abConsts ++ postFn) hlinkAb
+  have habortK : ∀ k ∈ stmtColdAbortConstsRaw fd.body, AbortKStubOk env pfx k := fun k hk => by
+    have hlinkAbK : lkm.linkSpec ((preFn ++
+        (if needRetarget then (prologue ++ bodyCode).map rt else prologue ++ bodyCode) ++
+        fallCode ++ epiCode ++
+        (if needRetarget then [Asm.lbl errStubLbl, Asm.j errLabel] else []) ++
+        (if hasExh then [Asm.lbl exhStubLbl, Asm.j exhaustedLabel] else []) ++
+        (if hasAb0 then [Asm.lbl abort0Lbl, Asm.addi AbiReg.a0 AbiReg.zero 0#12, Asm.j abortLabel] else [])) ++
+        coldAbortStubs pfx abConsts ++ postFn) =
+        .ok (env.code, env.labels) := by
+      rw [hcfDecomp] at hlinkFn
+      simpa [coldStubs, List.append_assoc] using hlinkFn
+    exact coldAbortStubs_sim env pfx abConsts _ postFn hlinkAbK k
+      (mem_dedupWords.mpr hk)
   by_cases hrt : needRetarget = true
   · have hlinkCore : lkm.linkSpec (preFn ++ (prologue ++ bodyCode).map rt ++ (fallCode ++ epiCode ++ postStub)) =
         .ok (env.code, env.labels) := by
@@ -1606,7 +1624,8 @@ private theorem compileFnWith_of_body_sim {lkm : LinkModel} (env : CodeEnvGen lk
         .ok (env.code, env.labels) :=
       ⟨preBodyRt ++ bodyCode.map rt ++ fallCode ++ epiCode,
        (if hasExh then [Asm.lbl exhStubLbl, Asm.j exhaustedLabel] else []) ++
-       (if hasAb0 then [Asm.lbl abort0Lbl, Asm.addi AbiReg.a0 AbiReg.zero 0#12, Asm.j abortLabel] else []) ++ postFn,
+       (if hasAb0 then [Asm.lbl abort0Lbl, Asm.addi AbiReg.a0 AbiReg.zero 0#12, Asm.j abortLabel] else []) ++
+       coldAbortStubs pfx abConsts ++ postFn,
        by simpa [coldStubs, hrt, postStub, Asm.lbl, Asm.j, List.append_assoc] using hlinkBodyRt⟩
     have hStub2 : match exhSub? with
         | some new2 => ∃ p2 q2, lkm.linkSpec (p2 ++ [AsmItem.label new2, AsmItem.j exhaustedLabel] ++ q2) =
@@ -1616,7 +1635,8 @@ private theorem compileFnWith_of_body_sim {lkm : LinkModel} (env : CodeEnvGen lk
       by_cases hh : hasExh = true
       · simp only [hh, ↓reduceIte]
         refine ⟨preBodyRt ++ bodyCode.map rt ++ fallCode ++ epiCode ++ [Asm.lbl errStubLbl, Asm.j errLabel],
-          (if hasAb0 then [Asm.lbl abort0Lbl, Asm.addi AbiReg.a0 AbiReg.zero 0#12, Asm.j abortLabel] else []) ++ postFn, ?_⟩
+          (if hasAb0 then [Asm.lbl abort0Lbl, Asm.addi AbiReg.a0 AbiReg.zero 0#12, Asm.j abortLabel] else []) ++
+          coldAbortStubs pfx abConsts ++ postFn, ?_⟩
         simpa [coldStubs, hrt, postStub, hh, Asm.lbl, Asm.j, List.append_assoc] using hlinkBodyRt
       · simp only [hh, Bool.false_eq_true, ↓reduceIte]
     let lkm' := retargetLinkModel lkm env.code env.labels errLabel errStubLbl exhaustedLabel exhSub?
@@ -1632,7 +1652,7 @@ private theorem compileFnWith_of_body_sim {lkm : LinkModel} (env : CodeEnvGen lk
       (fnFrameLayoutForWith_graph_valid (allocOf f fd) env.tab fd)
       (fun _ hx hn hu => fnFrameLayoutForWith_spilled_of_used (allocOf f fd) env.tab fd hx hn hu)
       (fnFrameLayoutForWith_frameBytes_le (allocOf f fd) env.tab fd)
-      rfl rfl rfl (fnFrameLayoutForWith_no_copyScan (allocOf f fd) env.tab fd) habort0 hflook
+      rfl rfl rfl (fnFrameLayoutForWith_no_copyScan (allocOf f fd) env.tab fd) habort0 habortK hflook
       prePad postPad preBodyRt (bodyCode.map rt) postStub hlinkPad hlinkBodyRt
       (by rw [lkm'.totalSize_append, hprePadSz, hszRt, lkm.totalSize_append]) (hszRt bodyCode)
       vs m callerSp callerRa argsPtr retPc hvslen hb64 hlim hctop hcal hargAl hraAl hargsGe
@@ -1651,7 +1671,7 @@ private theorem compileFnWith_of_body_sim {lkm : LinkModel} (env : CodeEnvGen lk
       (fnFrameLayoutForWith_graph_valid (allocOf f fd) env.tab fd)
       (fun _ hx hn hu => fnFrameLayoutForWith_spilled_of_used (allocOf f fd) env.tab fd hx hn hu)
       (fnFrameLayoutForWith_frameBytes_le (allocOf f fd) env.tab fd)
-      rfl rfl rfl (fnFrameLayoutForWith_no_copyScan (allocOf f fd) env.tab fd) habort0 hflook
+      rfl rfl rfl (fnFrameLayoutForWith_no_copyScan (allocOf f fd) env.tab fd) habort0 habortK hflook
       preFn (fallCode ++ epiCode ++ postStub) (preFn ++ prologue) bodyCode postStub
       hlinkPad hlinkBodyRt rfl rfl
       vs m callerSp callerRa argsPtr retPc hvslen hb64 hlim hctop hcal hargAl hraAl hargsGe
