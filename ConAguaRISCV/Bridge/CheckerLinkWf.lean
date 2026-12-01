@@ -32,7 +32,7 @@ namespace ConAgua.RISCV.Bridge
 open ConAgua.RISCV.RV64
 open ConAgua.RISCV.Compiler
 open ConAgua.RISCV.Linker
-open _root_.L
+open _root_.L hiding Tab NTree maxRes abiWords abiFuel romIdx Tab.dbase Tab.dlen Tab.dlen32 Tab.romBase Tab.romWords Tab.pos8 Tab.pos64 Tab.dom8 Tab.dom64 Tab.globBase Tab.globOff Tab.resBase Tab.resOff Tab.args Tab.base64 Tab.base8 Tab.len64 Tab.len8
 
 /-! ## 6. General `collectFarLabels` & `linkFarSpec` Soundness + `checkerChipAsm` Instantiation -/
 
@@ -128,7 +128,7 @@ theorem collectFarLabels_ok_of_nodup {items : List AsmItem} (hnd : (lblNames ite
   refine ⟨labels, hcol, fun s => ?_, fun s k hk => by simpa using hle s k hk⟩
   simpa [lookupLabel] using hmem s
 
-private theorem pushEncoded_size (acc : Array (BitVec 32)) (is : List Instr) :
+private theorem pushEncoded_size (acc : Array (BitVec 32)) (is : List RV64.Instr) :
     (pushEncoded acc is).size = acc.size + is.length := by
   induction is generalizing acc with
   | nil => simp [pushEncoded]
@@ -240,7 +240,7 @@ theorem linkFarSpec_ok_of_wf {items : List AsmItem}
 
 /-! ### Target-Resolution Proofs for `checkerChipAsm` -/
 
-private theorem targetsIn_cons_instr (i : Instr) (xs : List AsmItem) :
+private theorem targetsIn_cons_instr (i : RV64.Instr) (xs : List AsmItem) :
     targetsIn (.instr i :: xs) = targetsIn xs := rfl
 private theorem targetsIn_cons_label (s : String) (xs : List AsmItem) :
     targetsIn (.label s :: xs) = targetsIn xs := rfl
@@ -255,7 +255,7 @@ private theorem targetsIn_cons_brLong (op : BranchOp) (r1 r2 : Reg) (t : String)
 
 private theorem lblNames_cons_label (s : String) (xs : List AsmItem) :
     lblNames (.label s :: xs) = s :: lblNames xs := rfl
-private theorem lblNames_cons_instr (i : Instr) (xs : List AsmItem) :
+private theorem lblNames_cons_instr (i : RV64.Instr) (xs : List AsmItem) :
     lblNames (.instr i :: xs) = lblNames xs := rfl
 private theorem lblNames_cons_j (t : String) (xs : List AsmItem) :
     lblNames (.j t :: xs) = lblNames xs := rfl

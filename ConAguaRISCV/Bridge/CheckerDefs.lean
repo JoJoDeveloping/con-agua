@@ -15,24 +15,24 @@ compile and link `.c.o` object files for the soundness-proof stack.
 
 namespace ConAgua.RISCV.Bridge
 
-def toRiscvNTree : L.Compiler.NTree → ConAgua.RISCV.Compiler.NTree
+def toRiscvNTree : L.NTree → ConAgua.RISCV.Compiler.NTree
   | .leaf => .leaf
   | .node l k v r => .node (toRiscvNTree l) k v (toRiscvNTree r)
 
-theorem toRiscvNTree_find (k : Nat) (t : L.Compiler.NTree) :
+theorem toRiscvNTree_find (k : Nat) (t : L.NTree) :
     (toRiscvNTree t).find k = t.find k := by
   induction t with
   | leaf => rfl
   | node l k' v r ihl ihr =>
-    dsimp [toRiscvNTree, ConAgua.RISCV.Compiler.NTree.find, L.Compiler.NTree.find]
+    dsimp [toRiscvNTree, ConAgua.RISCV.Compiler.NTree.find, L.NTree.find]
     split
     · exact ihl
     · split
       · rfl
       · exact ihr
 
-/-- Convert an `L.Compiler.Tab` (`maxRes = 6` on x86-64) to an RV64 `Tab` (`maxRes = 8`). -/
-def toRiscvTab (t : L.Compiler.Tab) : ConAgua.RISCV.Compiler.Tab :=
+/-- Convert an `L.Tab` (`maxRes = 6` on x86-64) to an RV64 `Tab` (`maxRes = 8`). -/
+def toRiscvTab (t : L.Tab) : ConAgua.RISCV.Compiler.Tab :=
   { nb := t.nb
     nw := t.nw
     arrAt := t.arrAt

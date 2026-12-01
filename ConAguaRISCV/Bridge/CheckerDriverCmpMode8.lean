@@ -8,7 +8,7 @@ namespace ConAgua.RISCV.Bridge
 open ConAgua.RISCV.RV64
 open ConAgua.RISCV.Compiler
 open ConAgua.RISCV.Linker
-open _root_.L
+open _root_.L hiding Tab NTree maxRes abiWords abiFuel romIdx Tab.dbase Tab.dlen Tab.dlen32 Tab.romBase Tab.romWords Tab.pos8 Tab.pos64 Tab.dom8 Tab.dom64 Tab.globBase Tab.globOff Tab.resBase Tab.resOff Tab.args Tab.base64 Tab.base8 Tab.len64 Tab.len8
 
 theorem cmpMode8Setup_sim (img : LinkedCmpImage) (regionBase : BitVec 64)
     (hRegAlign : isAligned regionBase 8 = true)

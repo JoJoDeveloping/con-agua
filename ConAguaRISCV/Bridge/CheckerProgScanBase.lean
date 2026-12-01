@@ -86,13 +86,13 @@ def fnMinRetL (fd : L.FunDecl) : Nat :=
     | none => 100
     | some k => k
 
-def stmtRetOkNTree (rt : L.Compiler.NTree) : L.Stmt → Bool
+def stmtRetOkNTree (rt : L.NTree) : L.Stmt → Bool
   | .seq s₁ s₂ => stmtRetOkNTree rt s₁ && stmtRetOkNTree rt s₂
   | .ite _ s₁ s₂ => stmtRetOkNTree rt s₁ && stmtRetOkNTree rt s₂
   | .while _ s => stmtRetOkNTree rt s
   | .call xs f _ =>
     if xs.length ≤ 1 then true
-    else match rt.find (L.Compiler.nameCode f) with
+    else match rt.find (L.nameCode f) with
       | some r => decide (xs.length ≤ r)
       | none => false
   | _ => true
@@ -118,7 +118,7 @@ def warrRomsOk (romOk : List UInt8 → Bool) : L.WArr → Bool
   | .plain _ => true
   | .tier _ t => exprRomsOk romOk t
 
-def stmtArgsAndRomsOk (t rt : L.Compiler.NTree) (romOk : List UInt8 → Bool) : L.Stmt → Bool
+def stmtArgsAndRomsOk (t rt : L.NTree) (romOk : List UInt8 → Bool) : L.Stmt → Bool
   | .skip | .brk => true
   | .abort e | .set _ e | .gset _ e => exprRomsOk romOk e
   | .st8 _ i e | .st64 _ i e => exprRomsOk romOk i && exprRomsOk romOk e
@@ -127,11 +127,11 @@ def stmtArgsAndRomsOk (t rt : L.Compiler.NTree) (romOk : List UInt8 → Bool) : 
   | .while c s => condRomsOk romOk c && stmtArgsAndRomsOk t rt romOk s
   | .ret es => es.all (exprRomsOk romOk)
   | .call xs f args =>
-    (match t.find (L.Compiler.nameCode f) with
+    (match t.find (L.nameCode f) with
     | some n => decide (args.length = n)
     | none => false) &&
     (if xs.length ≤ 1 then true
-     else match rt.find (L.Compiler.nameCode f) with
+     else match rt.find (L.nameCode f) with
       | some r => decide (xs.length ≤ r)
       | none => false) &&
     args.all (exprRomsOk romOk)
@@ -150,7 +150,7 @@ def stmtArgsAndRomsOk (t rt : L.Compiler.NTree) (romOk : List UInt8 → Bool) : 
 def checkerAllowedRoms : List (List UInt8) :=
   ([3, 200, 609, 712, 982, 1137, 1138, 1139, 1377, 1563, 1874] : List Nat).flatMap fun i =>
     match L.Checker.checkerProgI[i]? with
-    | some p => L.Compiler.Stmt.roms p.2.body
+    | some p => L.Stmt.roms p.2.body
     | none => []
 
 section LiteralTables
@@ -171,7 +171,7 @@ private meta def evalRomsExpr : TermElabM Lean.Expr := do
   let rs : List (List UInt8) :=
     ([3, 200, 609, 712, 982, 1137, 1138, 1139, 1377, 1563, 1874] : List Nat).flatMap fun i =>
       match L.Checker.checkerProgI[i]? with
-      | some p => L.Compiler.Stmt.roms p.2.body
+      | some p => L.Stmt.roms p.2.body
       | none => []
   return rs.foldr (fun d acc => mkApp3 (Lean.mkConst ``List.cons [0]) ty (bytes256ToExpr d) acc)
     (mkApp (Lean.mkConst ``List.nil [0]) ty)
@@ -182,30 +182,30 @@ private meta def evalRomsWithLenExpr : TermElabM Lean.Expr := do
   let rs : List (List UInt8) :=
     ([3, 200, 609, 712, 982, 1137, 1138, 1139, 1377, 1563, 1874] : List Nat).flatMap fun i =>
       match L.Checker.checkerProgI[i]? with
-      | some p => L.Compiler.Stmt.roms p.2.body
+      | some p => L.Stmt.roms p.2.body
       | none => []
   return rs.foldr (fun d acc =>
     let pair := mkApp4 (Lean.mkConst ``Prod.mk [0, 0]) (Lean.mkConst ``Nat) listTy (mkNatLit d.length) (bytes256ToExpr d)
     mkApp3 (Lean.mkConst ``List.cons [0]) pairTy pair acc)
     (mkApp (Lean.mkConst ``List.nil [0]) pairTy)
 
-private meta partial def balancedNTree (arr : Array (Nat × Nat)) (lo hi : Nat) : L.Compiler.NTree :=
+private meta partial def balancedNTree (arr : Array (Nat × Nat)) (lo hi : Nat) : L.NTree :=
   if lo ≥ hi then .leaf
   else
     let mid := (lo + hi) / 2
     let (k, v) := arr[mid]!
     .node (balancedNTree arr lo mid) k v (balancedNTree arr (mid + 1) hi)
 
-private meta def ntreeToExprLocal : L.Compiler.NTree → Lean.Expr
-  | .leaf => Lean.mkConst ``L.Compiler.NTree.leaf
+private meta def ntreeToExprLocal : L.NTree → Lean.Expr
+  | .leaf => Lean.mkConst ``L.NTree.leaf
   | .node l k v r =>
-    mkApp4 (Lean.mkConst ``L.Compiler.NTree.node)
+    mkApp4 (Lean.mkConst ``L.NTree.node)
       (ntreeToExprLocal l) (mkNatLit k) (mkNatLit v) (ntreeToExprLocal r)
 
 private meta def mkMinRetTreeExpr (p : L.Prog) : Lean.Expr :=
   let pairs := (p.filterMap fun (f, fd) =>
     let r := fnMinRetL fd
-    if r ≤ 1 then none else some (L.Compiler.nameCode f, r)).toArray
+    if r ≤ 1 then none else some (L.nameCode f, r)).toArray
   let sorted := pairs.qsort (fun a b => a.1 < b.1)
   ntreeToExprLocal (balancedNTree sorted 0 sorted.size)
 
@@ -213,13 +213,13 @@ local elab "minret_tree_lit%" : term => return mkMinRetTreeExpr L.Checker.checke
 local elab "minret_treeI_lit%" : term => return mkMinRetTreeExpr L.Checker.checkerProgI
 local elab "allowed_roms_lit%" : term => evalRomsExpr
 local elab "allowed_roms_len_lit%" : term => evalRomsWithLenExpr
-local elab "lmap_lit%" : term => return L.Compiler.ntreeToExpr L.Checker.checkerTab.lmap
+local elab "lmap_lit%" : term => return L.ntreeToExpr L.Checker.checkerTab.lmap
 
-noncomputable def minRetTreeLit : L.Compiler.NTree := minret_tree_lit%
-noncomputable def minRetTreeILit : L.Compiler.NTree := minret_treeI_lit%
+noncomputable def minRetTreeLit : L.NTree := minret_tree_lit%
+noncomputable def minRetTreeILit : L.NTree := minret_treeI_lit%
 noncomputable def allowedRomsLit : List (List UInt8) := allowed_roms_lit%
 noncomputable def allowedRomsWithLenLit : List (Nat × List UInt8) := allowed_roms_len_lit%
-def checkerLmapLit : L.Compiler.NTree := lmap_lit%
+def checkerLmapLit : L.NTree := lmap_lit%
 
 end LiteralTables
 
@@ -308,18 +308,18 @@ def const0OnlyL_S : L.Stmt → Bool
   | .scan8 _ _ i e _ => const0OnlyL_E i && const0OnlyL_E e
   | _ => true
 
-def fastDom8 (lm : L.Compiler.NTree) (nb : Nat) (a : L.ArrId) : Bool :=
+def fastDom8 (lm : L.NTree) (nb : Nat) (a : L.ArrId) : Bool :=
   match lm.find (L.TieredArray.t0 a).code with | some p => decide (p < nb) | none => false
 
-def fastDom64 (lm : L.Compiler.NTree) (nb : Nat) (s : L.TieredArray) : Bool :=
+def fastDom64 (lm : L.NTree) (nb : Nat) (s : L.TieredArray) : Bool :=
   match lm.find s.code with | some p => decide (nb ≤ p) | none => false
 
-def fastTier32 (lm : L.Compiler.NTree) (nb : Nat) (a : L.ArrId) (e : L.Expr) : Bool :=
+def fastTier32 (lm : L.NTree) (nb : Nat) (a : L.ArrId) (e : L.Expr) : Bool :=
   match e with
   | .const w => (w == 0 || w.toNat % 2 == 1) && fastDom64 lm nb (L.tierA a w)
   | _ => fastDom64 lm nb (L.tier1 a)
 
-def fastExpr (lm : L.Compiler.NTree) (nb ng nl : Nat) : L.Expr → Bool
+def fastExpr (lm : L.NTree) (nb ng nl : Nat) : L.Expr → Bool
   | .const _ => true
   | .var x => decide (x < nl)
   | .bin _ a b | .cmpw _ a b => fastExpr lm nb ng nl a && fastExpr lm nb ng nl b
@@ -335,20 +335,20 @@ def fastExpr (lm : L.Compiler.NTree) (nb ng nl : Nat) : L.Expr → Bool
   | .ld8x8 (.arr a) i => fastDom8 lm nb a && fastExpr lm nb ng nl i
   | .ld8x8 (.rom _) i => fastExpr lm nb ng nl i
 
-def fastCond (lm : L.Compiler.NTree) (nb ng nl : Nat) : L.Cond → Bool
+def fastCond (lm : L.NTree) (nb ng nl : Nat) : L.Cond → Bool
   | .cmp _ a b => fastExpr lm nb ng nl a && fastExpr lm nb ng nl b
   | .and p q | .or p q => fastCond lm nb ng nl p && fastCond lm nb ng nl q
   | .not p => fastCond lm nb ng nl p
 
-def fastWArr (lm : L.Compiler.NTree) (nb ng nl : Nat) : L.WArr → Bool
+def fastWArr (lm : L.NTree) (nb ng nl : Nat) : L.WArr → Bool
   | .plain a => fastDom64 lm nb (L.TieredArray.t0 a)
   | .tier a t => fastDom64 lm nb (L.tier1 a) && fastExpr lm nb ng nl t
 
-def fastBSrc (lm : L.Compiler.NTree) (nb : Nat) : L.BSrc → Bool
+def fastBSrc (lm : L.NTree) (nb : Nat) : L.BSrc → Bool
   | .arr a => fastDom8 lm nb a
   | .rom _ => true
 
-def fastStmt (lm : L.Compiler.NTree) (nb ng nres : Nat) (tr : L.Compiler.NTree)
+def fastStmt (lm : L.NTree) (nb ng nres : Nat) (tr : L.NTree)
     (nl : Nat) (inLoop : Bool) : L.Stmt → Bool
   | .skip => true
   | .brk => inLoop
@@ -359,7 +359,7 @@ def fastStmt (lm : L.Compiler.NTree) (nb ng nres : Nat) (tr : L.Compiler.NTree)
   | .ite c s₁ s₂ => fastCond lm nb ng nl c && fastStmt lm nb ng nres tr nl inLoop s₁ && fastStmt lm nb ng nres tr nl inLoop s₂
   | .while c s => fastCond lm nb ng nl c && fastStmt lm nb ng nres tr nl true s
   | .ret es => decide (es.length ≤ nres) && es.all (fastExpr lm nb ng nl)
-  | .call xs f args => (tr.find (L.Compiler.nameCode f)).isSome && decide (xs.all (· < nl)) && args.all (fastExpr lm nb ng nl)
+  | .call xs f args => (tr.find (L.nameCode f)).isSome && decide (xs.all (· < nl)) && args.all (fastExpr lm nb ng nl)
   | .abort e => fastExpr lm nb ng nl e
   | .gset g e => decide (g.id < ng) && fastExpr lm nb ng nl e
   | .st64t a t i e => fastDom64 lm nb (L.tier1 a) && fastExpr lm nb ng nl t && fastExpr lm nb ng nl i && fastExpr lm nb ng nl e
@@ -557,13 +557,13 @@ inductive StmtScanIRes where
   | fail
   | ok (mayFall : Bool) (minRet : Nat)
 
-def fastDom8Opt (lm : L.Compiler.NTree) (nb : Nat) (a : L.ArrId) : Bool :=
+def fastDom8Opt (lm : L.NTree) (nb : Nat) (a : L.ArrId) : Bool :=
   match lm.find (L.TieredArray.t0 a).code with | some p => p.blt nb | none => false
 
-def fastDom64Opt (lm : L.Compiler.NTree) (nb : Nat) (s : L.TieredArray) : Bool :=
+def fastDom64Opt (lm : L.NTree) (nb : Nat) (s : L.TieredArray) : Bool :=
   match lm.find s.code with | some p => nb.ble p | none => false
 
-def fastTier32Opt (lm : L.Compiler.NTree) (nb : Nat) (a : L.ArrId) (e : L.Expr) : Bool :=
+def fastTier32Opt (lm : L.NTree) (nb : Nat) (a : L.ArrId) (e : L.Expr) : Bool :=
   match e with
   | .const w =>
     if w == 0 then fastDom64Opt lm nb (L.TieredArray.t0 a)
@@ -571,7 +571,7 @@ def fastTier32Opt (lm : L.Compiler.NTree) (nb : Nat) (a : L.ArrId) (e : L.Expr) 
     else false
   | _ => fastDom64Opt lm nb (L.tier1 a)
 
-def exprScanL (lm : L.Compiler.NTree) (nb ng nl : Nat) (romOk : List UInt8 → Bool)
+def exprScanL (lm : L.NTree) (nb ng nl : Nat) (romOk : List UInt8 → Bool)
     (b32 : Nat) : L.Expr → ScanRes
   | .const _ => .ok 0 (b32 + 10)
   | .var x => if x.blt nl then .ok 0 (b32 + 6) else .fail
@@ -631,7 +631,7 @@ def exprScanL (lm : L.Compiler.NTree) (nb ng nl : Nat) (romOk : List UInt8 → B
     let bok := match b with | .arr a => fastDom8Opt lm nb a | .rom d => romOk d
     if bok then exprScanL lm nb ng nl romOk (b32 + 54) i else .fail
 
-def condScanL (lm : L.Compiler.NTree) (nb ng nl : Nat) (romOk : List UInt8 → Bool)
+def condScanL (lm : L.NTree) (nb ng nl : Nat) (romOk : List UInt8 → Bool)
     (b32 : Nat) : L.Cond → ScanRes
   | .cmp _ a b =>
     match exprScanL lm nb ng nl romOk (b32 + 17) a with
@@ -649,12 +649,12 @@ def condScanL (lm : L.Compiler.NTree) (nb ng nl : Nat) (romOk : List UInt8 → B
       | .ok tq b2 => .ok (max tp tq) b2
   | .not p => condScanL lm nb ng nl romOk b32 p
 
-def warrScanL (lm : L.Compiler.NTree) (nb ng nl : Nat) (romOk : List UInt8 → Bool)
+def warrScanL (lm : L.NTree) (nb ng nl : Nat) (romOk : List UInt8 → Bool)
     (b32 : Nat) : L.WArr → ScanRes
   | .plain a => if fastDom64Opt lm nb (L.TieredArray.t0 a) then .ok 0 (b32 + 6) else .fail
   | .tier a t => if fastDom64Opt lm nb (L.tier1 a) then exprScanL lm nb ng nl romOk (b32 + 6) t else .fail
 
-def exprsScanLGo (lm : L.Compiler.NTree) (nb ng nl : Nat) (romOk : List UInt8 → Bool)
+def exprsScanLGo (lm : L.NTree) (nb ng nl : Nat) (romOk : List UInt8 → Bool)
     (idx mt b32 : Nat) : List L.Expr → ScanRes
   | [] => .ok mt b32
   | e :: es =>
@@ -669,7 +669,7 @@ def varsLtL (nl : Nat) : List L.Var → Bool
 def combineMinRet (a b : Nat) : Nat :=
   if a == 0 then b else if b == 0 then a else min a b
 
-def stmtScanL (lm : L.Compiler.NTree) (nb ng nres : Nat) (tr rt : L.Compiler.NTree)
+def stmtScanL (lm : L.NTree) (nb ng nres : Nat) (tr rt : L.NTree)
     (romOk : List UInt8 → Bool) (nl : Nat) (inLoop : Bool) (b32 : Nat) : L.Stmt → StmtScanRes
   | .skip => .ok true 0 0 b32
   | .brk => if inLoop then .ok true 0 0 (b32 + 4) else .fail
@@ -754,7 +754,7 @@ def stmtScanL (lm : L.Compiler.NTree) (nb ng nres : Nat) (tr rt : L.Compiler.NTr
       | .ok te b1 => .ok false (max 1 es.length) te b1
     else .fail
   | .call xs f args =>
-    let nc := L.Compiler.nameCode f
+    let nc := L.nameCode f
     match tr.find nc with
     | none => .fail
     | some n =>
@@ -812,7 +812,7 @@ def stmtScanL (lm : L.Compiler.NTree) (nb ng nres : Nat) (tr rt : L.Compiler.NTr
 @[inline] def okIfI (b : Bool) (mf : Bool) (mr : Nat) : StmtScanIRes :=
   if b then .ok mf mr else .fail
 
-def stmtScanIL (rt : L.Compiler.NTree) (inLoop : Bool) : L.Stmt → StmtScanIRes
+def stmtScanIL (rt : L.NTree) (inLoop : Bool) : L.Stmt → StmtScanIRes
   | .skip => .ok true 0
   | .brk => okIfI inLoop true 0
   | .st8 _ _ _ => .fail
@@ -847,7 +847,7 @@ def stmtScanIL (rt : L.Compiler.NTree) (inLoop : Bool) : L.Stmt → StmtScanIRes
     else .fail
   | .ret es => okIfI (es.all const0OnlyL_E) false (max 1 es.length)
   | .call xs f args =>
-    okIfI ((xs.length.ble 1 || match rt.find (L.Compiler.nameCode f) with | some r => xs.length.ble r | none => false) &&
+    okIfI ((xs.length.ble 1 || match rt.find (L.nameCode f) with | some r => xs.length.ble r | none => false) &&
        args.all const0OnlyL_E) true 0
   | .copy64 d di s si n =>
     okIfI ((match d with | .tier _ t => const0OnlyL_E t | _ => true) && const0OnlyL_E di &&
@@ -881,17 +881,17 @@ private theorem nat_ble_eq_decide {a b : Nat} : a.ble b = decide (a ≤ b) := by
       | true => exact False.elim (h (Nat.ble_eq.mp h'))
     simp [hb, h]
 
-private theorem fastDom8Opt_eq (lm : L.Compiler.NTree) (nb : Nat) (a : L.ArrId) :
+private theorem fastDom8Opt_eq (lm : L.NTree) (nb : Nat) (a : L.ArrId) :
     fastDom8Opt lm nb a = fastDom8 lm nb a := by
   dsimp only [fastDom8Opt, fastDom8]
   cases lm.find (L.TieredArray.t0 a).code <;> simp [nat_blt_eq_decide]
 
-private theorem fastDom64Opt_eq (lm : L.Compiler.NTree) (nb : Nat) (s : L.TieredArray) :
+private theorem fastDom64Opt_eq (lm : L.NTree) (nb : Nat) (s : L.TieredArray) :
     fastDom64Opt lm nb s = fastDom64 lm nb s := by
   dsimp only [fastDom64Opt, fastDom64]
   cases lm.find s.code <;> simp [nat_ble_eq_decide]
 
-private theorem fastTier32Opt_eq (lm : L.Compiler.NTree) (nb : Nat) (a : L.ArrId) (e : L.Expr) :
+private theorem fastTier32Opt_eq (lm : L.NTree) (nb : Nat) (a : L.ArrId) (e : L.Expr) :
     fastTier32Opt lm nb a e = fastTier32 lm nb a e := by
   cases e with
   | const w =>
@@ -929,7 +929,7 @@ private theorem varsLtL_eq (nl : Nat) : ∀ xs : List L.Var,
     rw [nat_blt_eq_decide, ih, List.all_cons]
     cases h1 : decide (x < nl) <;> cases h2 : decide (xs.all (· < nl)) <;> simp_all
 
-theorem exprScanL_sound {lm : L.Compiler.NTree} {nb ng nl : Nat} {romOk : List UInt8 → Bool} :
+theorem exprScanL_sound {lm : L.NTree} {nb ng nl : Nat} {romOk : List UInt8 → Bool} :
     ∀ {e : L.Expr} {b32 mt b32' : Nat},
       exprScanL lm nb ng nl romOk b32 e = .ok mt b32' →
       exprRomsOk romOk e = true ∧
@@ -1100,7 +1100,7 @@ theorem exprScanL_sound {lm : L.Compiler.NTree} {nb ng nl : Nat} {romOk : List U
         exact ⟨⟨hd, ri⟩, fi, mti, by omega⟩
       · simp only [hd] at h; cases h
 
-theorem condScanL_sound {lm : L.Compiler.NTree} {nb ng nl : Nat} {romOk : List UInt8 → Bool} :
+theorem condScanL_sound {lm : L.NTree} {nb ng nl : Nat} {romOk : List UInt8 → Bool} :
     ∀ {c : L.Cond} {b32 mt b32' : Nat},
       condScanL lm nb ng nl romOk b32 c = .ok mt b32' →
       condRomsOk romOk c = true ∧
@@ -1137,7 +1137,7 @@ theorem condScanL_sound {lm : L.Compiler.NTree} {nb ng nl : Nat} {romOk : List U
         exact ⟨⟨rp, rq⟩, ⟨fp, fq⟩, by rw [mtp, mtq], by omega⟩
   | .not p, b32, mt, b32', h => condScanL_sound (c := p) h
 
-theorem warrScanL_sound {lm : L.Compiler.NTree} {nb ng nl : Nat} {romOk : List UInt8 → Bool} :
+theorem warrScanL_sound {lm : L.NTree} {nb ng nl : Nat} {romOk : List UInt8 → Bool} :
     ∀ {w : L.WArr} {b32 mt b32' : Nat},
       warrScanL lm nb ng nl romOk b32 w = .ok mt b32' →
       warrRomsOk romOk w = true ∧
@@ -1172,7 +1172,7 @@ private theorem exprsTempsAndBoundLGo_shift (es : List L.Expr) :
     rw [show b1 + b2 + (exprTempsAndBoundL e).2 + 6 = b1 + (b2 + (exprTempsAndBoundL e).2 + 6) by omega]
     exact ih _ _ _ _
 
-theorem exprsScanLGo_sound {lm : L.Compiler.NTree} {nb ng nl : Nat} {romOk : List UInt8 → Bool} :
+theorem exprsScanLGo_sound {lm : L.NTree} {nb ng nl : Nat} {romOk : List UInt8 → Bool} :
     ∀ {es : List L.Expr} {idx mt0 b32 mt b32' : Nat},
       exprsScanLGo lm nb ng nl romOk idx mt0 b32 es = .ok mt b32' →
       es.all (exprRomsOk romOk) = true ∧
@@ -1206,8 +1206,8 @@ private theorem combineMinRet_spec {mr1 mr2 : Nat} {s₁ s₂ : L.Stmt}
   rw [← h1, ← h2]
   cases mr1 <;> cases mr2 <;> simp [combineMinRet]
 
-theorem stmtScanL_sound {lm : L.Compiler.NTree} {nb ng nres : Nat}
-    {tr rt : L.Compiler.NTree} {romOk : List UInt8 → Bool} :
+theorem stmtScanL_sound {lm : L.NTree} {nb ng nres : Nat}
+    {tr rt : L.NTree} {romOk : List UInt8 → Bool} :
     ∀ {nl : Nat} {inLoop : Bool} {b32 : Nat} {s : L.Stmt}
       {mf : Bool} {mr mt b32' : Nat},
       stmtScanL lm nb ng nres tr rt romOk nl inLoop b32 s = .ok mf mr mt b32' →
@@ -1390,12 +1390,12 @@ theorem stmtScanL_sound {lm : L.Compiler.NTree} {nb ng nres : Nat}
     · simp only [hlen] at h; cases h
   | nl, _, b32, .call xs f args, mf, mr, mt, b32', h => by
     dsimp only [stmtScanL] at h
-    cases htr : tr.find (L.Compiler.nameCode f) with
+    cases htr : tr.find (L.nameCode f) with
     | none => simp [htr] at h
     | some n =>
       simp only [htr] at h
       by_cases hc : (args.length == n && varsLtL nl xs &&
-          (xs.length.ble 1 || match rt.find (L.Compiler.nameCode f) with | some r => xs.length.ble r | none => false)) = true
+          (xs.length.ble 1 || match rt.find (L.nameCode f) with | some r => xs.length.ble r | none => false)) = true
       · simp only [hc] at h
         cases hargs : exprsScanLGo lm nb ng nl romOk 0 0 (b32 + 16 + 6 * min args.length maxResL + 12 * xs.length) args with
         | fail => rw [hargs] at h; cases h
@@ -1531,7 +1531,7 @@ private theorem okIfI_eq_ok {b mf mf' : Bool} {mr mr' : Nat}
   | false => cases h
   | true => cases h; exact ⟨rfl, rfl, rfl⟩
 
-theorem stmtScanIL_sound {rt : L.Compiler.NTree} :
+theorem stmtScanIL_sound {rt : L.NTree} :
     ∀ {inLoop : Bool} {s : L.Stmt} {mf : Bool} {mr : Nat},
       stmtScanIL rt inLoop s = .ok mf mr →
       stmtRetOkNTree rt s = true ∧
@@ -1636,7 +1636,7 @@ def fnScanBound (fd : L.FunDecl) (mt b32 : Nat) : Nat :=
     5000000
 
 noncomputable def fnFusedOk (x : L.FnName × L.FunDecl) : Bool :=
-  decide ((minRetTreeLit.find (L.Compiler.nameCode x.1)).getD 1 ≤ fnMinRetL x.2) &&
+  decide ((minRetTreeLit.find (L.nameCode x.1)).getD 1 ≤ fnMinRetL x.2) &&
   stmtArgsAndRomsOk L.Checker.checkerProg_wf.tree minRetTreeLit allowedRomsLit.elem x.2.body &&
   fastStmt checkerLmapLit 2 12 10 L.Checker.checkerProg_wf.tree x.2.nlocals false x.2.body &&
   fnCharsSafeFastL x.1.toList
@@ -1651,7 +1651,7 @@ noncomputable def sliceFusedGo (xs : List (L.FnName × L.FunDecl)) (acc sumCap :
       | .fail => false
       | .ok mf mr mt b32 =>
         let minRet := if mf then 1 else if mr == 0 then 100 else mr
-        if ((minRetTreeLit.find (L.Compiler.nameCode x.1)).getD 1).ble minRet then
+        if ((minRetTreeLit.find (L.nameCode x.1)).getD 1).ble minRet then
           sliceFusedGo rest (acc + fnScanBound x.2 mt b32) sumCap
         else false
     else false
@@ -1660,7 +1660,7 @@ noncomputable def sliceFusedOk (lo k sumCap : Nat) (p : L.Prog) : Bool :=
   sliceFusedGo ((p.drop lo).take k) 0 sumCap
 
 noncomputable def fnFusedIOk (x : L.FnName × L.FunDecl) : Bool :=
-  decide ((minRetTreeILit.find (L.Compiler.nameCode x.1)).getD 1 ≤ fnMinRetL x.2) &&
+  decide ((minRetTreeILit.find (L.nameCode x.1)).getD 1 ≤ fnMinRetL x.2) &&
   stmtRetOkNTree minRetTreeILit x.2.body &&
   brkOkL false x.2.body &&
   const0OnlyL_S x.2.body &&
@@ -1673,7 +1673,7 @@ noncomputable def sliceFusedIGo : List (L.FnName × L.FunDecl) → Bool
     | .fail => false
     | .ok mf mr =>
       let minRet := if mf then 1 else if mr == 0 then 100 else mr
-      if ((minRetTreeILit.find (L.Compiler.nameCode x.1)).getD 1).ble minRet then
+      if ((minRetTreeILit.find (L.nameCode x.1)).getD 1).ble minRet then
         sliceFusedIGo rest
       else false
 

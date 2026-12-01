@@ -28,7 +28,7 @@ Provides Sections 1–3 of the linked checker driver infrastructure:
 namespace ConAgua.RISCV.Bridge
 
 open ConAgua.RISCV.RV64
-open _root_.L
+open _root_.L hiding Tab NTree maxRes abiWords abiFuel romIdx Tab.dbase Tab.dlen Tab.dlen32 Tab.romBase Tab.romWords Tab.pos8 Tab.pos64 Tab.dom8 Tab.dom64 Tab.globBase Tab.globOff Tab.resBase Tab.resOff Tab.args Tab.base64 Tab.base8 Tab.len64 Tab.len8
 open ConAgua.RISCV.Compiler
 open ConAgua.RISCV.Linker
 
@@ -548,8 +548,8 @@ theorem checkerFnsLinked : ProgFnsLinkedGen checkerEnv checkerProgMini :=
 
 theorem t_nb : checkerTabMini.nb = 2 := rfl
 theorem t_nw : checkerTabMini.nw = 203 := rfl
-theorem t_nbuf : checkerTabMini.nbuf = 2 := by simp [Tab.nbuf, t_nb]
-theorem t_nslot : checkerTabMini.nslot = 205 := by simp [Tab.nslot, Tab.slotOf, t_nb, t_nw, t_nbuf]
+theorem t_nbuf : checkerTabMini.nbuf = 2 := by simp [Compiler.Tab.nbuf, t_nb]
+theorem t_nslot : checkerTabMini.nslot = 205 := by simp [Tab.nslot, Compiler.Tab.slotOf, t_nb, t_nw, t_nbuf]
 theorem t_nxres : checkerTabMini.nxres = 2 := rfl
 theorem t_ng : checkerTabMini.ng = 12 := rfl
 theorem t_nres : checkerTabMini.nres = 10 := rfl
@@ -2301,7 +2301,7 @@ def checkerLayoutA (inBase pinsBase regionBase : BitVec 64) (inLen pinsLen : Nat
       · simp only [base64Fn, hs, ↓reduceIte]
         apply isAligned8_add_nat_mul8 regionBase hRegAlign
         rw [Nat.mul_mod, hSlot8, Nat.zero_mul, Nat.zero_mod]
-      · simp [base64Fn, hs, isAligned]
+      · simp [base64Fn, hs, RV64.isAligned]
     h64Valid := fun s => by
       by_cases hs : checkerTabMini.wordPosOkB s = true
       · obtain ⟨hle, _, _⟩ := h64SpanSub s hs
@@ -2493,9 +2493,9 @@ def checkerLayoutBGen (hdrLen : Nat) (hhdr : 8 * hdrLen ≤ abiSlot) (hhdrPos : 
     cap64 := cap64B
     h64Align := fun s => by
       by_cases hOut : s = .t0 L.Arena.OUT
-      · subst hOut; simp [base64B, isAligned]
+      · subst hOut; simp [base64B, RV64.isAligned]
       · by_cases hCtlf : s = .t0 L.Arena.CTLF
-        · subst hCtlf; simp [base64B, isAligned]
+        · subst hCtlf; simp [base64B, RV64.isAligned]
         · by_cases hHdrf : s = .t0 L.Arena.HDRF
           · subst hHdrf; simp only [base64B, hOut, hCtlf, ↓reduceIte]
             apply isAligned8_add_nat_mul8 regionBase hRegAlign

@@ -8,7 +8,7 @@ set_option relaxedAutoImplicit false
 
 Checks function names directly on raw ASCII UTF-8 bytes (`String.toByteArray.data.toList`)
 instead of decoding UTF-8 via `String.toList`, reuses the same byte list for
-`L.Compiler.bytesCode`, and runs a single `kernel_eq_true` pass over the full
+`L.bytesCode`, and runs a single `kernel_eq_true` pass over the full
 `L.Checker.checkerProg` with free-variable-parameterized soundness lemmas.
 -/
 
@@ -79,7 +79,7 @@ noncomputable def sliceFusedFastGo (xs : List (L.FnName × L.FunDecl)) (acc sumC
       | .fail => false
       | .ok mf mr mt b32 =>
         let minRet := if mf then 1 else if mr == 0 then 100 else mr
-        if ((minRetTreeLit.find (L.Compiler.bytesCode bs)).getD 1).ble minRet then
+        if ((minRetTreeLit.find (L.bytesCode bs)).getD 1).ble minRet then
           sliceFusedFastGo rest (acc + fnScanBound x.2 mt b32) sumCap
         else false
 
@@ -405,7 +405,7 @@ private theorem warrRomsOk_mono {r₁ r₂ : List UInt8 → Bool}
   | .plain _, h => h
   | .tier _ t, h => exprRomsOk_mono hr (e := t) h
 
-private theorem stmtArgsAndRomsOk_mono {t rt : L.Compiler.NTree} {r₁ r₂ : List UInt8 → Bool}
+private theorem stmtArgsAndRomsOk_mono {t rt : L.NTree} {r₁ r₂ : List UInt8 → Bool}
     (hr : ∀ d, r₁ d = true → r₂ d = true) :
     ∀ {s : L.Stmt}, stmtArgsAndRomsOk t rt r₁ s = true → stmtArgsAndRomsOk t rt r₂ s = true
   | .skip, h | .brk, h => h
@@ -466,7 +466,7 @@ private theorem sliceFusedFastGo_sound (xs : List (L.FnName × L.FunDecl)) (acc 
       | ok mf mr mt b32 =>
         rw [hscan] at h
         dsimp only at h
-        cases hmr : ((minRetTreeLit.find (L.Compiler.bytesCode x.1.toByteArray.data.toList)).getD 1).ble
+        cases hmr : ((minRetTreeLit.find (L.bytesCode x.1.toByteArray.data.toList)).getD 1).ble
             (if mf then 1 else if mr == 0 then 100 else mr) with
         | false => simp only [hmr, Bool.false_eq_true, ↓reduceIte] at h
         | true =>
@@ -476,7 +476,7 @@ private theorem sliceFusedFastGo_sound (xs : List (L.FnName × L.FunDecl)) (acc 
             dsimp only [fnMinRetL]
             rw [← hmf, ← hmrEq]
             cases mf <;> cases mr <;> rfl
-          have hmrDec : decide ((minRetTreeLit.find (L.Compiler.nameCode x.1)).getD 1 ≤ fnMinRetL x.2) = true := by
+          have hmrDec : decide ((minRetTreeLit.find (L.nameCode x.1)).getD 1 ≤ fnMinRetL x.2) = true := by
             rw [hminRet]
             exact decide_eq_true (Nat.ble_eq.mp hmr)
           have harElem : stmtArgsAndRomsOk L.Checker.checkerProg_wf.tree minRetTreeLit allowedRomsLit.elem x.2.body = true :=
@@ -509,7 +509,7 @@ private theorem checkerProg_fused_combined :
   combine_prog_single L.Checker.checkerProg 3600000 checkerProg_fused_all
 
 private theorem fnFusedOk_unpack {x : L.FnName × L.FunDecl} (h : fnFusedOk x = true) :
-    ((minRetTreeLit.find (L.Compiler.nameCode x.1)).getD 1 ≤ fnMinRetL x.2 ∧
+    ((minRetTreeLit.find (L.nameCode x.1)).getD 1 ≤ fnMinRetL x.2 ∧
      stmtArgsAndRomsOk L.Checker.checkerProg_wf.tree minRetTreeLit allowedRomsLit.elem x.2.body = true) ∧
     fastStmt checkerLmapLit 2 12 10 L.Checker.checkerProg_wf.tree x.2.nlocals false x.2.body = true ∧
     fnCharsSafeFastL x.1.toList = true := by
@@ -518,7 +518,7 @@ private theorem fnFusedOk_unpack {x : L.FnName × L.FunDecl} (h : fnFusedOk x = 
 
 theorem checkerProg_argsAndRoms_all :
     ∀ x ∈ L.Checker.checkerProg,
-      (minRetTreeLit.find (L.Compiler.nameCode x.1)).getD 1 ≤ fnMinRetL x.2 ∧
+      (minRetTreeLit.find (L.nameCode x.1)).getD 1 ≤ fnMinRetL x.2 ∧
       stmtArgsAndRomsOk L.Checker.checkerProg_wf.tree minRetTreeLit allowedRomsLit.elem x.2.body = true :=
   fun x hx => (fnFusedOk_unpack (checkerProg_fused_combined.1 x hx)).1
 

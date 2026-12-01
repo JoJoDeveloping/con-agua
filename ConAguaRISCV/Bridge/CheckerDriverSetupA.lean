@@ -16,7 +16,7 @@ Zero `sorry`, zero `native_decide`, zero `bv_decide`, standard Lean axioms only.
 namespace ConAgua.RISCV.Bridge
 
 open ConAgua.RISCV.RV64
-open _root_.L
+open _root_.L hiding Tab NTree maxRes abiWords abiFuel romIdx Tab.dbase Tab.dlen Tab.dlen32 Tab.romBase Tab.romWords Tab.pos8 Tab.pos64 Tab.dom8 Tab.dom64 Tab.globBase Tab.globOff Tab.resBase Tab.resOff Tab.args Tab.base64 Tab.base8 Tab.len64 Tab.len8
 open ConAgua.RISCV.Compiler
 open ConAgua.RISCV.Linker
 
@@ -785,7 +785,7 @@ theorem phaseInit_hdr_and_rel
           ← hBaseInt, hBase2 (checkerTabMini.pos64 s) (by rw [t_nb, t_nw]; omega)]
         have hnotlt : ¬checkerTabMini.pos64 s < 2 := by omega
         have hslot : checkerTabMini.slotOf (checkerTabMini.pos64 s) = checkerTabMini.pos64 s := by
-          simp [Tab.slotOf, t_nbuf]
+          simp [Compiler.Tab.slotOf, t_nbuf]
         simp only [hnotlt, ↓reduceIte, hslot]
       · intro i hi
         have hi' : i < abiWords := by rw [hszEq] at hi; exact hi

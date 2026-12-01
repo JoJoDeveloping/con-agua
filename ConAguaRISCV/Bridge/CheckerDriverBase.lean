@@ -17,7 +17,7 @@ Imports `ConAgua.RISCV.Bridge.CheckerDriverCore` (Sections 1–3) and provides S
 namespace ConAgua.RISCV.Bridge
 
 open ConAgua.RISCV.RV64
-open _root_.L
+open _root_.L hiding Tab NTree maxRes abiWords abiFuel romIdx Tab.dbase Tab.dlen Tab.dlen32 Tab.romBase Tab.romWords Tab.pos8 Tab.pos64 Tab.dom8 Tab.dom64 Tab.globBase Tab.globOff Tab.resBase Tab.resOff Tab.args Tab.base64 Tab.base8 Tab.len64 Tab.len8
 open ConAgua.RISCV.Compiler
 open ConAgua.RISCV.Linker
 
@@ -1458,7 +1458,7 @@ private theorem extractLsb32_signExtend_64 (v : BitVec 32) :
   simp only [BitVec.getLsbD_extractLsb', show i < 32 from hi, decide_true, Bool.true_and,
     Nat.zero_add, BitVec.getLsbD_signExtend, show i < 64 by omega, ↓reduceIte]
 
-private theorem instr_map_totalSize (lkm : LinkModel) (xs : List Instr) :
+private theorem instr_map_totalSize (lkm : LinkModel) (xs : List RV64.Instr) :
     lkm.totalSize (xs.map .instr) = xs.length := by
   induction xs with
   | nil => simp
@@ -1470,7 +1470,7 @@ private theorem isAligned4_add_nat_mul4 (base : BitVec 64) (hal : isAligned base
     (off : Nat) (hmul : off % 4 = 0) (hlt : base.toNat + off < 2 ^ 64) :
     isAligned (base + BitVec.ofNat 64 off) 4 = true := by
   rw [isAligned8_iff] at hal
-  simp only [isAligned, beq_iff_eq]
+  simp only [RV64.isAligned, beq_iff_eq]
   apply BitVec.eq_of_toNat_eq
   have hoff64 : off < 2 ^ 64 := by omega
   rw [BitVec.extractLsb'_toNat, Nat.shiftRight_zero, BitVec.toNat_add, BitVec.toNat_ofNat,
@@ -2456,7 +2456,7 @@ theorem drvInitSub_sim_gen {lkm : LinkModel} (env : CodeEnvGen lkm)
         exact congrArg (fun n => regionBase + BitVec.ofNat 64 n) (by omega)
       rw [haddr, hBaseStride (i - 2) (by rw [hcntB]; omega), BitVec.add_assoc]
       apply congrArg (regionBase + ·)
-      have hslot : checkerTabMini.slotOf i = i := by simp [Tab.slotOf, t_nbuf]
+      have hslot : checkerTabMini.slotOf i = i := by simp [Compiler.Tab.slotOf, t_nbuf]
       rw [hslot]
       apply BitVec.eq_of_toNat_eq
       have hslot64 : abiSlot < 2 ^ 64 := by simp [abiSlot]

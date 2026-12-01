@@ -61,7 +61,7 @@ theorem allInstrs_append {xs ys : List AsmItem} :
     allInstrs (xs ++ ys) = (allInstrs xs && allInstrs ys) := by
   simp [allInstrs, List.all_append]
 
-theorem allInstrs_map_instr (xs : List Instr) :
+theorem allInstrs_map_instr (xs : List RV64.Instr) :
     allInstrs (xs.map AsmItem.instr) = true := by
   induction xs with
   | nil => rfl
@@ -259,7 +259,7 @@ theorem li_length_le (rd : Reg) (w : BitVec 64) :
           · next hi32 sh lo _ =>
             rw [List.length_map, List.length_append, List.length_append]
             have h32 := li32Instrs_length_le rd hi32
-            have ht : (if (lo == 0#12) = true then ([] : List Instr) else [Instr.aluImm AluImmOp.addi rd rd lo]).length ≤ 1 := by
+            have ht : (if (lo == 0#12) = true then ([] : List RV64.Instr) else [RV64.Instr.aluImm AluImmOp.addi rd rd lo]).length ≤ 1 := by
               split <;> simp
             simp only [List.length_singleton]
             omega
@@ -824,7 +824,7 @@ theorem emitBinConstRhs_farTotalWords_le (op : BinOp) (w : UInt64) :
     farTotalWords (emitBinConstRhs op w) ≤ 11 :=
   emitBinConstRhsTo_farTotalWords_le AbiReg.a0 AbiReg.a0 op w
 
-theorem emitSimpleExpr_allInstrs {tab : Tab} {rd tmp : Reg} {e : Expr} {cs : List AsmItem}
+theorem emitSimpleExpr_allInstrs {tab : Compiler.Tab} {rd tmp : Reg} {e : Expr} {cs : List AsmItem}
     (h : emitSimpleExpr tab rd tmp e = some cs) :
     allInstrs cs = true := by
   cases e with
@@ -833,7 +833,7 @@ theorem emitSimpleExpr_allInstrs {tab : Tab} {rd tmp : Reg} {e : Expr} {cs : Lis
   | bin _ _ _ | cmpw _ _ _ | ld8 _ _ | ld64 _ _ | ldc _ _ | ld64t _ _ _
   | len64t _ _ | ld8x8 _ _ | ld32t _ _ _ | ld32h _ _ _ _ => cases h
 
-theorem emitSimpleExprR_allInstrs {tab : Tab} {fl : FrameLayout} {rd tmp : Reg} {e : Expr}
+theorem emitSimpleExprR_allInstrs {tab : Compiler.Tab} {fl : FrameLayout} {rd tmp : Reg} {e : Expr}
     {cs : List AsmItem} (h : emitSimpleExprR tab fl rd tmp e = some cs) :
     allInstrs cs = true := by
   cases e with
@@ -982,31 +982,31 @@ private theorem fnFrameLayout_spilledVars_le (fd : FunDecl) :
   dsimp only [fnFrameLayout]
   exact Nat.le_trans (List.length_filter_le _ _) (by simp)
 
-theorem fnFrameLayoutFor_nlocals (tab : Tab) (fd : FunDecl) :
+theorem fnFrameLayoutFor_nlocals (tab : Compiler.Tab) (fd : FunDecl) :
     (fnFrameLayoutFor tab fd).nlocals = numLocalsFn fd := by
   dsimp only [fnFrameLayoutFor, fnFrameLayout]
 
-theorem fnFrameLayoutFor_allocNoT6 (tab : Tab) (fd : FunDecl) :
+theorem fnFrameLayoutFor_allocNoT6 (tab : Compiler.Tab) (fd : FunDecl) :
     AllocNoT6 (fnFrameLayoutFor tab fd) := by
   dsimp only [AllocNoT6, fnFrameLayoutFor]
   exact fnFrameLayout_allocNoT6 fd
 
-theorem fnFrameLayoutFor_savedRegs_le (tab : Tab) (fd : FunDecl) :
+theorem fnFrameLayoutFor_savedRegs_le (tab : Compiler.Tab) (fd : FunDecl) :
     (fnFrameLayoutFor tab fd).savedRegs.length ≤ 10 := by
   dsimp only [fnFrameLayoutFor]
   exact fnFrameLayout_savedRegs_le fd
 
-theorem fnFrameLayoutFor_protectedSlots_le (tab : Tab) (fd : FunDecl) :
+theorem fnFrameLayoutFor_protectedSlots_le (tab : Compiler.Tab) (fd : FunDecl) :
     (fnFrameLayoutFor tab fd).protectedSlots ≤ 11 := by
   dsimp only [FrameLayout.protectedSlots, FrameLayout.raSlots, fnFrameLayoutFor]
   exact fnFrameLayout_protectedSlots_le fd
 
-theorem fnFrameLayoutFor_spilledVars_le (tab : Tab) (fd : FunDecl) :
+theorem fnFrameLayoutFor_spilledVars_le (tab : Compiler.Tab) (fd : FunDecl) :
     (fnFrameLayoutFor tab fd).spilledVars.length ≤ (fnFrameLayoutFor tab fd).nlocals := by
   dsimp only [fnFrameLayoutFor]
   exact fnFrameLayout_spilledVars_le fd
 
-theorem tailCallRetMatch_spec {tab : Tab} {s1 s2 : Stmt}
+theorem tailCallRetMatch_spec {tab : Compiler.Tab} {s1 s2 : Stmt}
     {xs : List Var} {f : FnName} {args es : List Expr}
     (h : tailCallRetMatch tab s1 s2 = some (xs, f, args, es)) :
     s1 = .call xs f args ∧ s2 = .ret es ∧ isTailCallRet tab xs es args = true := by
@@ -1293,7 +1293,7 @@ theorem zeroLocalsR_allInstrs (fl : FrameLayout) (fd : FunDecl) :
       · rfl
       · exact storeMemOff_allInstrs _ _ _ _ _
 
-theorem copyTempsToResultsR_allInstrs (tab : Tab) (fl : FrameLayout) (tmp count : Nat) :
+theorem copyTempsToResultsR_allInstrs (tab : Compiler.Tab) (fl : FrameLayout) (tmp count : Nat) :
     allInstrs (copyTempsToResultsR tab fl tmp count) = true := by
   dsimp only [copyTempsToResultsR]
   split
@@ -1304,7 +1304,7 @@ theorem copyTempsToResultsR_allInstrs (tab : Tab) (fl : FrameLayout) (tmp count 
     · rw [allInstrs_append, Bool.and_eq_true]
       exact ⟨loadMemOff_allInstrs _ _ _ _ _, storeMemOff_allInstrs _ _ _ _ _⟩
 
-theorem copyResultsToLocalsR_allInstrs (tab : Tab) (fl : FrameLayout) (xs : List Var) :
+theorem copyResultsToLocalsR_allInstrs (tab : Compiler.Tab) (fl : FrameLayout) (xs : List Var) :
     allInstrs (copyResultsToLocalsR tab fl xs) = true := by
   dsimp only [copyResultsToLocalsR]
   refine allInstrs_flatMap (fun ⟨x, i⟩ _ => ?_)

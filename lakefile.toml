@@ -8,8 +8,8 @@ relaxedAutoImplicit = false
 
 [[require]]
 name = "ConAgua"
-git = "https://github.com/JoJoDeveloping/con-agua"
-rev = "big-move"
+git = "https://github.com/leanprover/con-agua"
+rev = "e45c4788fd65e6f1e6e71a99ec7b4423c49850a8"
 
 [[lean_lib]]
 name = "ConAguaRISCV"

@@ -9,7 +9,7 @@ set_option relaxedAutoImplicit false
 
 Proves inside Lean's kernel (zero `sorry`, zero `native_decide`, axioms strictly
 `[propext, Classical.choice, Quot.sound]`):
-- `toRiscvTab_arrAtOkB_of_layOk`: any `L.Compiler.Tab` satisfying `layOk` satisfies
+- `toRiscvTab_arrAtOkB_of_layOk`: any `L.Tab` satisfying `layOk` satisfies
   `ConAgua.RISCV.Compiler.Tab.arrAtOkB`, yielding `checkerTabMini_arrAtOkB` in <1s without
   unfolding `checkerTab`.
 - `checkerTabMini_nres_pos`: `1 ≤ checkerTabMini.nres`.
@@ -22,19 +22,19 @@ namespace ConAgua.RISCV.Bridge
 open ConAgua.RISCV.Compiler
 
 private theorem getD_arrAtD (l : List L.TieredArray) {i : Nat} (hi : i < l.length) :
-    L.Compiler.arrAtD l i = l[i] := by
-  simp [L.Compiler.arrAtD, List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hi]
+    L.arrAtD l i = l[i] := by
+  simp [L.arrAtD, List.getD_eq_getElem?_getD, List.getElem?_eq_getElem hi]
 
 private theorem tiered_eq_t0_of_hi_false :
     ∀ {s : L.TieredArray}, s.hi = false → s = L.TieredArray.t0 s.arr
   | ⟨_, false⟩, _ => rfl
 
-/-- Any valid `L.Compiler.Tab` (`t.layOk`) satisfies `ConAgua.RISCV.Compiler.Tab.arrAtOkB`
+/-- Any valid `L.Tab` (`t.layOk`) satisfies `ConAgua.RISCV.Compiler.Tab.arrAtOkB`
     under `toRiscvTab`. -/
-theorem toRiscvTab_arrAtOkB_of_layOk (t : L.Compiler.Tab) :
+theorem toRiscvTab_arrAtOkB_of_layOk (t : L.Tab) :
     (toRiscvTab t).arrAtOkB = true := by
   have hlay := t.layOk
-  simp only [L.Compiler.layOkB, Bool.and_eq_true, beq_iff_eq, List.all_eq_true,
+  simp only [L.layOkB, Bool.and_eq_true, beq_iff_eq, List.all_eq_true,
     List.mem_range] at hlay
   rcases hlay with ⟨⟨⟨⟨hlen, _hmAll⟩, hfind⟩, hbyteHi⟩, _hwHi⟩
   simp only [Tab.arrAtOkB, Bool.and_eq_true, beq_iff_eq, List.all_eq_true, List.mem_range]

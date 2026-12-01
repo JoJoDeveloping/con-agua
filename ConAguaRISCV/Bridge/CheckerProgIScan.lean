@@ -72,7 +72,7 @@ private theorem sliceFusedIGo_sound (xs : List (L.FnName × L.FunDecl))
     | ok mf mr =>
       rw [hscan] at h
       dsimp only at h
-      cases hmr : ((minRetTreeILit.find (L.Compiler.nameCode x.1)).getD 1).ble
+      cases hmr : ((minRetTreeILit.find (L.nameCode x.1)).getD 1).ble
           (if mf then 1 else if mr == 0 then 100 else mr) with
       | false => simp only [hmr, Bool.false_eq_true, ↓reduceIte] at h
       | true =>
@@ -82,7 +82,7 @@ private theorem sliceFusedIGo_sound (xs : List (L.FnName × L.FunDecl))
           dsimp only [fnMinRetL]
           rw [← hmf, ← hmrEq]
           cases mf <;> cases mr <;> rfl
-        have hmrDec : decide ((minRetTreeILit.find (L.Compiler.nameCode x.1)).getD 1 ≤ fnMinRetL x.2) = true := by
+        have hmrDec : decide ((minRetTreeILit.find (L.nameCode x.1)).getD 1 ≤ fnMinRetL x.2) = true := by
           rw [hminRet]
           exact decide_eq_true (Nat.ble_eq.mp hmr)
         have hfn : fnFusedIOk x = true := by
@@ -118,7 +118,7 @@ private theorem checkerProgI_fused_all :
     checkerProgI_drop_2048_empty
 
 private theorem fnFusedIOk_unpack {x : L.FnName × L.FunDecl} (h : fnFusedIOk x = true) :
-    ((minRetTreeILit.find (L.Compiler.nameCode x.1)).getD 1 ≤ fnMinRetL x.2 ∧
+    ((minRetTreeILit.find (L.nameCode x.1)).getD 1 ≤ fnMinRetL x.2 ∧
      stmtRetOkNTree minRetTreeILit x.2.body = true) ∧
     (brkOkL false x.2.body = true ∧ const0OnlyL_S x.2.body = true ∧ noSt8L x.2.body = true) := by
   simp only [fnFusedIOk, Bool.and_eq_true, decide_eq_true_eq] at h
@@ -126,7 +126,7 @@ private theorem fnFusedIOk_unpack {x : L.FnName × L.FunDecl} (h : fnFusedIOk x 
 
 theorem checkerProgI_ret_all :
     ∀ x ∈ L.Checker.checkerProgI,
-      (minRetTreeILit.find (L.Compiler.nameCode x.1)).getD 1 ≤ fnMinRetL x.2 ∧
+      (minRetTreeILit.find (L.nameCode x.1)).getD 1 ≤ fnMinRetL x.2 ∧
       stmtRetOkNTree minRetTreeILit x.2.body = true :=
   fun x hx => (fnFusedIOk_unpack (checkerProgI_fused_all x hx)).1
 

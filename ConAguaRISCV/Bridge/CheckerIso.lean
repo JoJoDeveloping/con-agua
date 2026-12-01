@@ -1,4 +1,11 @@
-import ConAgua.Final.DrvTwin
+import ConAgua.Checker.ParDriverTwin
+import ConAgua.Checker.CmpSeqProg
+import ConAgua.Final.CmpChain
+import ConAgua.Final.CmpRuns
+import ConAgua.Final.CmpSeqTwin
+import ConAgua.Final.Twin
+import ConAgua.Final.CompareTwinSeq
+import ConAgua.Final.Load
 import ConAgua.Checker.ProgIRef
 import ConAguaRISCV.Bridge.CheckerDefs
 
@@ -8,10 +15,11 @@ set_option relaxedAutoImplicit false
 /-!
 # Checker Program & Driver Verdict Bridge (`ConAgua` → `ConAgua.RISCV.Bridge`)
 
-Connects `CheckerDefs` constants and driver memory predicates directly to
-`ConAgua.Final.{checkerProg_drv_twinAccepts, checkerProg_drv_model, checkerProg_drv_no_False}`
-and `ConAgua.Final.{checkerProg_cmpSeq_twinAccepts, checkerProg_cmpSeq_model, checkerProg_cmpSeq_no_False}`
-over `L.run` (no `MiniL` duplication or `SyntaxIso` transport layer).
+Connects `CheckerDefs` constants and driver memory predicates directly to upstream L-side
+theorems (`L.Checker.drv_twinAccepts`, `ConAgua.Final.checkerCd_proved`,
+`ConAgua.Final.cmpAccS_twin`, `ConAgua.Final.twinAccepts_{model,no_False}`, and
+`ConAgua.Final.twinComparesAccepts_{model,no_False}`) over `L.run` (no `MiniL` duplication
+or `SyntaxIso` transport layer).
 
 Zero `sorry`, zero `native_decide`, zero custom axioms.
 -/
@@ -23,9 +31,9 @@ namespace ConAgua.RISCV.Bridge
 abbrev checkerProgIMini : L.Prog := L.Checker.checkerProgI
 
 theorem acceptWord_eq : acceptWord = ConAgua.Final.ACCEPT := rfl
-theorem inlineSlack_eq : inlineSlack = L.Compiler.abiInl := rfl
+theorem inlineSlack_eq : inlineSlack = L.abiInl := rfl
 theorem hdrHw_eq : hdrHw = L.Arena.hdrHw := rfl
-theorem abiFuel_eq : abiFuel = L.Compiler.abiFuel := rfl
+theorem abiFuel_eq : abiFuel = L.abiFuel := rfl
 
 abbrev sixArrMini (g : Nat) : L.TieredArray := L.Arena.sixArr g
 abbrev eixArrMini (g : Nat) : L.TieredArray := L.Arena.eixArr g
@@ -95,8 +103,8 @@ theorem checkerProgMini_drv_twinAccepts (b pb : ByteArray)
     (h₂ : L.run checkerProgMini N₂ "check" [] w = .ok (rs₂, m₂))
     (hacc : rs₂.headD 0 = acceptWord) :
     ConAgua.Final.TwinAccepts [b] :=
-  ConAgua.Final.checkerProg_drv_twinAccepts b pb sz (inputsOK_of_mini hin) N₁ hN₁ rs₁ m₁ h₁ hge
-    N₂ hN₂ w rs₂ m₂ hw hmode hlo hhi hctlf h₂ (hacc.trans acceptWord_eq)
+  L.Checker.drv_twinAccepts ConAgua.Final.checkerCd_proved b pb sz (inputsOK_of_mini hin)
+    N₁ hN₁ rs₁ m₁ h₁ hge N₂ hN₂ w rs₂ m₂ hw hmode hlo hhi hctlf h₂ (hacc.trans acceptWord_eq)
 
 theorem checkerProgMini_drv_model.{w_u} (V : Type w_u) [ConLeche.SetTheory V]
     (b pb : ByteArray) (sz : L.TieredArray → Nat) (hin : InputsOKMini b pb sz)
@@ -118,8 +126,9 @@ theorem checkerProgMini_drv_model.{w_u} (V : Type w_u) [ConLeche.SetTheory V]
           (ConLeche.pureOps ConLeche.CheckMode.verified) pins
           (ConLeche.Frontend.preparePrelude preC rc.decls).toList = Except.ok env ∧
           ∃ model, ConLeche.IsModel V model (· ∈ ConLeche.constantsOf rc.decls.toList) :=
-  ConAgua.Final.checkerProg_drv_model V b pb sz (inputsOK_of_mini hin) N₁ hN₁ rs₁ m₁ h₁ hge
-    N₂ hN₂ w rs₂ m₂ hw hmode hlo hhi hctlf h₂ (hacc.trans acceptWord_eq)
+  ConAgua.Final.twinAccepts_model V
+    (checkerProgMini_drv_twinAccepts b pb sz hin N₁ hN₁ rs₁ m₁ h₁ hge
+      N₂ hN₂ w rs₂ m₂ hw hmode hlo hhi hctlf h₂ hacc)
 
 theorem checkerProgMini_drv_no_False.{w_u} (V : Type w_u) [ConLeche.SetTheory V]
     (b pb : ByteArray) (sz : L.TieredArray → Nat) (hin : InputsOKMini b pb sz)
@@ -137,8 +146,9 @@ theorem checkerProgMini_drv_no_False.{w_u} (V : Type w_u) [ConLeche.SetTheory V]
     (h₂ : L.run checkerProgMini N₂ "check" [] w = .ok (rs₂, m₂))
     (hacc : rs₂.headD 0 = acceptWord) :
     False :=
-  ConAgua.Final.checkerProg_drv_no_False V b pb sz (inputsOK_of_mini hin) hfalse N₁ hN₁ rs₁ m₁ h₁
-    hge N₂ hN₂ w rs₂ m₂ hw hmode hlo hhi hctlf h₂ (hacc.trans acceptWord_eq)
+  ConAgua.Final.twinAccepts_no_False V hfalse
+    (checkerProgMini_drv_twinAccepts b pb sz hin N₁ hN₁ rs₁ m₁ h₁ hge
+      N₂ hN₂ w rs₂ m₂ hw hmode hlo hhi hctlf h₂ hacc)
 
 /-! ## 4. `DrvTwin` Theorems on `checkerProgIMini` (via `checkerProgI_refines`) -/
 
@@ -324,7 +334,7 @@ private theorem seqMemWMini_eq (m : L.Mem) (w lo hi : L.Word) :
 private theorem cmpAccSSz_of_mini (sz : L.TieredArray → Nat)
     {fuel : Nat} (hf : fuel ≤ abiFuel) {bC bS pb : ByteArray}
     (h : CmpAccSSzMini sz fuel checkerProgMini bC bS pb) :
-    ConAgua.Final.CmpAccSSz sz L.Checker.checkerProg
+    ConAgua.Final.CmpAccS sz L.Checker.checkerProg
       L.Arena.MODE L.Arena.PLO L.Arena.PHI L.Arena.OUT L.Arena.HDRF L.Arena.CTLF L.Arena.hdrHw
       bC bS pb := by
   rcases h with ⟨hbC, hpb, rs4, m4, h4, hor⟩ | ⟨rs5, m5, ⟨hbC, hpb, hbS, rs4, m4, h4, hge4, h5, hge5⟩, rs6, m6, h6, hor⟩
@@ -370,7 +380,8 @@ theorem checkerProgMini_cmpSeq_twinAccepts (sz : L.TieredArray → Nat)
     {fuel : Nat} (hf : fuel ≤ abiFuel)
     (h : CmpAccSSzMini sz fuel checkerProgMini bC bS pb) :
     ConAgua.Final.TwinComparesAccepts bC bS :=
-  ConAgua.Final.checkerProg_cmpSeq_twinAccepts sz hsz hsz6 bC bS pb h64 (cmpAccSSz_of_mini sz hf h)
+  ConAgua.Final.cmpAccS_twin bC bS pb h64 ⟨hsz, hsz6⟩ L.Checker.checkerProg_cqSeq
+    (cmpAccSSz_of_mini sz hf h)
 
 theorem checkerProgMini_cmpSeq_model.{w_u} (V : Type w_u) [ConLeche.SetTheory V]
     (sz : L.TieredArray → Nat) (hsz : ∀ s, sz s < 2 ^ 64)
@@ -381,7 +392,8 @@ theorem checkerProgMini_cmpSeq_model.{w_u} (V : Type w_u) [ConLeche.SetTheory V]
     ∃ (rcC : ConLeche.Frontend.ParseResultD),
       ConLeche.Frontend.parseChunks [bC] = .ok rcC ∧
       ∃ model, ConLeche.IsModel V model (· ∈ ConLeche.constantsOf rcC.decls.toList) :=
-  ConAgua.Final.checkerProg_cmpSeq_model V sz hsz hsz6 bC bS pb h64 (cmpAccSSz_of_mini sz hf h)
+  ConAgua.Final.twinComparesAccepts_model V
+    (checkerProgMini_cmpSeq_twinAccepts sz hsz hsz6 bC bS pb h64 hf h)
 
 theorem checkerProgMini_cmpSeq_no_False.{w_u} (V : Type w_u) [ConLeche.SetTheory V]
     (sz : L.TieredArray → Nat) (hsz : ∀ s, sz s < 2 ^ 64)
@@ -391,8 +403,8 @@ theorem checkerProgMini_cmpSeq_no_False.{w_u} (V : Type w_u) [ConLeche.SetTheory
     {fuel : Nat} (hf : fuel ≤ abiFuel)
     (h : CmpAccSSzMini sz fuel checkerProgMini bC bS pb) :
     False :=
-  ConAgua.Final.checkerProg_cmpSeq_no_False V sz hsz hsz6 bC bS pb h64 hfalse
-    (cmpAccSSz_of_mini sz hf h)
+  ConAgua.Final.twinComparesAccepts_no_False V hfalse
+    (checkerProgMini_cmpSeq_twinAccepts sz hsz hsz6 bC bS pb h64 hf h)
 
 theorem checkerProgIMini_cmpSeq_twinAccepts (sz : L.TieredArray → Nat)
     (hsz : ∀ s, sz s < 2 ^ 64)

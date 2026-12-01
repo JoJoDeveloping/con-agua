@@ -10,7 +10,7 @@ set_option relaxedAutoImplicit false
 namespace ConAgua.RISCV.Bridge
 
 open ConAgua.RISCV.RV64
-open _root_.L
+open _root_.L hiding Tab NTree maxRes abiWords abiFuel romIdx Tab.dbase Tab.dlen Tab.dlen32 Tab.romBase Tab.romWords Tab.pos8 Tab.pos64 Tab.dom8 Tab.dom64 Tab.globBase Tab.globOff Tab.resBase Tab.resOff Tab.args Tab.base64 Tab.base8 Tab.len64 Tab.len8
 open ConAgua.RISCV.Compiler
 open ConAgua.RISCV.Linker
 
@@ -1248,7 +1248,7 @@ theorem phaseB_progMemRel_gen
               regionBase + BitVec.ofNat 64 (abiSlot * checkerTabMini.pos64 (.t0 L.Arena.OUT)) := by
             simp [LB, checkerLayoutBGen, hne1, hne2]
           have hslot180 : checkerTabMini.slotOf 180 = checkerTabMini.pos64 (.t0 L.Arena.OUT) := by
-            rw [t_pos_out]; simp [Tab.slotOf, t_nbuf]
+            rw [t_pos_out]; simp [Compiler.Tab.slotOf, t_nbuf]
           refine ⟨by rw [hszH, hcapH]; exact Nat.le_refl _,
             by rw [hszH]; exact Nat.lt_of_le_of_lt hhdrLe (by decide), ?_, ?_, ?_⟩
           · rw [hszH]; change readWord64 rmemB (regionBase + BitVec.ofInt 64 (checkerTabMini.dlen 181)) = _

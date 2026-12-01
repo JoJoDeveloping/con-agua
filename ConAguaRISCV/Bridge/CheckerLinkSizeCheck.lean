@@ -18,7 +18,7 @@ namespace ConAgua.RISCV.Bridge
 open ConAgua.RISCV.RV64
 open ConAgua.RISCV.Compiler
 open ConAgua.RISCV.Linker
-open _root_.L
+open _root_.L hiding Tab NTree maxRes abiWords abiFuel romIdx Tab.dbase Tab.dlen Tab.dlen32 Tab.romBase Tab.romWords Tab.pos8 Tab.pos64 Tab.dom8 Tab.dom64 Tab.globBase Tab.globOff Tab.resBase Tab.resOff Tab.args Tab.base64 Tab.base8 Tab.len64 Tab.len8
 
 private theorem exprTempsAndBoundL_eq : ∀ (e : L.Expr),
     exprTempsAndBoundL e =
@@ -153,7 +153,7 @@ private theorem stmtTempsAndBoundL_eq : ∀ (s : L.Stmt),
     dsimp only [stmtTempsAndBoundL, maxTempsStmt, stmtBound32]
     rw [hi, he]
 
-private theorem fastExpr_maxVar_le {lm : L.Compiler.NTree} {nb ng nl : Nat} :
+private theorem fastExpr_maxVar_le {lm : L.NTree} {nb ng nl : Nat} :
     ∀ {e : L.Expr}, fastExpr lm nb ng nl e = true → maxVarExpr e ≤ nl
   | .const _, _ | .len8 _, _ | .len64 _, _ | .glob _, _ => Nat.zero_le _
   | .var x, h => by
@@ -178,7 +178,7 @@ private theorem fastExpr_maxVar_le {lm : L.Compiler.NTree} {nb ng nl : Nat} :
       exact fastExpr_maxVar_le (e := i) h.2
     | rom _ => exact fastExpr_maxVar_le (e := i) h
 
-private theorem fastCond_maxVar_le {lm : L.Compiler.NTree} {nb ng nl : Nat} :
+private theorem fastCond_maxVar_le {lm : L.NTree} {nb ng nl : Nat} :
     ∀ {c : L.Cond}, fastCond lm nb ng nl c = true → maxVarCond c ≤ nl
   | .cmp _ a b, h => by
     simp only [fastCond, Bool.and_eq_true] at h
@@ -190,7 +190,7 @@ private theorem fastCond_maxVar_le {lm : L.Compiler.NTree} {nb ng nl : Nat} :
     exact ⟨fastCond_maxVar_le h.1, fastCond_maxVar_le h.2⟩
   | .not p, h => fastCond_maxVar_le (c := p) h
 
-private theorem fastWArr_maxVar_le {lm : L.Compiler.NTree} {nb ng nl : Nat} :
+private theorem fastWArr_maxVar_le {lm : L.NTree} {nb ng nl : Nat} :
     ∀ {w : L.WArr}, fastWArr lm nb ng nl w = true → maxVarWArr w ≤ nl
   | .plain _, _ => Nat.zero_le _
   | .tier _ t, h => by
@@ -205,7 +205,7 @@ private theorem maxVarVars_le {nl : Nat} : ∀ {xs : List Var},
     simp only [maxVarVars, Nat.max_le]
     exact ⟨h.1, maxVarVars_le h.2⟩
 
-private theorem maxVarExprs_le {lm : L.Compiler.NTree} {nb ng nl : Nat} : ∀ {es : List L.Expr},
+private theorem maxVarExprs_le {lm : L.NTree} {nb ng nl : Nat} : ∀ {es : List L.Expr},
     es.all (fastExpr lm nb ng nl) = true → maxVarExprs es ≤ nl
   | [], _ => Nat.zero_le _
   | e :: es, h => by
@@ -213,7 +213,7 @@ private theorem maxVarExprs_le {lm : L.Compiler.NTree} {nb ng nl : Nat} : ∀ {e
     simp only [maxVarExprs, Nat.max_le]
     exact ⟨fastExpr_maxVar_le h.1, maxVarExprs_le h.2⟩
 
-private theorem fastStmt_maxVar_le {lm : L.Compiler.NTree} {nb ng nres : Nat} {tr : L.Compiler.NTree} {nl : Nat} :
+private theorem fastStmt_maxVar_le {lm : L.NTree} {nb ng nres : Nat} {tr : L.NTree} {nl : Nat} :
     ∀ {inLoop : Bool} {s : L.Stmt},
       fastStmt lm nb ng nres tr nl inLoop s = true → maxVarStmt s ≤ nl
   | _, .skip, _ | _, .brk, _ => Nat.zero_le _

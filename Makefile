@@ -11,19 +11,18 @@
 HOST_ARCH := $(shell uname -m)
 CFLAGS ?= -O2
 CON_AGUA ?= .lake/packages/ConAgua
-COMMONS ?= $(CON_AGUA)/commons
+COMMONS ?= $(CON_AGUA)
 PRELUDE ?= $(CON_AGUA)/vendor/con-leche/pins/leanprover-lean4-v4.36.0.prelude.ndjson
 
 main.c: $(COMMONS)/main.c Makefile
 	python3 -c 'import sys; s = open(sys.argv[1]).read(); \
 	reps = [ \
-	  ("/* @ca:headers-begin */", "#ifdef CA_NOLIBC\n#include \"nolibc_rv64.h\"\n#else"), \
-	  ("/* @ca:threads-include-begin */", "#ifndef CA_NO_THREADS"), \
-	  ("/* @ca:threads-include-end */", "#endif"), \
-	  ("/* @ca:headers-end */", "#endif"), \
-	  ("/* @ca:threads-impl-begin */", "#ifndef CA_NO_THREADS"), \
-	  ("/* @ca:threads-impl-end */", \
-	   "#else\nstatic int run_jobs(int jobs, uint8_t *in, uint64_t in_len, uint8_t *s, uint64_t s_len, uint8_t *base) {\n  (void)jobs; (void)in; (void)in_len; (void)s; (void)s_len; (void)base;\n  fprintf(stderr, \"--jobs > 1 is not supported on RV64 (use --jobs=1)\\n\");\n  return 3;\n}\n#endif"), \
+	  ("#include <errno.h>\n", "#ifdef CA_NOLIBC\n#include \"nolibc_rv64.h\"\n#else\n#include <errno.h>\n"), \
+	  ("#include <pthread.h>\n", "#ifndef CA_NO_THREADS\n#include <pthread.h>\n#endif\n"), \
+	  ("#include <unistd.h>\n", "#include <unistd.h>\n#endif\n"), \
+	  ("static const uint64_t *g_buf;", "#ifndef CA_NO_THREADS\nstatic const uint64_t *g_buf;"), \
+	  ("static int run_compare(const char *prog, int jobs, int argc, char **argv);", \
+	   "#else\nstatic int run_jobs(int jobs, uint8_t *in, uint64_t in_len, uint8_t *s, uint64_t s_len, uint8_t *base) {\n  (void)jobs; (void)in; (void)in_len; (void)s; (void)s_len; (void)base;\n  fprintf(stderr, \"--jobs > 1 is not supported on RV64 (use --jobs=1)\\n\");\n  return 3;\n}\n#endif\n\nstatic int run_compare(const char *prog, int jobs, int argc, char **argv);"), \
 	]; \
 	[sys.exit(f"missing/ambiguous anchor: {a!r}") for a, _ in reps if s.count(a) != 1]; \
 	[s := s.replace(a, b, 1) for a, b in reps]; \
