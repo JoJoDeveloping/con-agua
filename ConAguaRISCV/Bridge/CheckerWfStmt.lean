@@ -1,4 +1,4 @@
-import ConAgua.Checker.ProgWf
+import ConAgua.Checker.ProgTreeI
 import ConAgua.Checker.ProgTree
 import ConAguaRISCV.Compiler.ProgSimMain
 import ConAguaRISCV.Bridge.CheckerIso
@@ -11,18 +11,18 @@ set_option autoImplicit false
 set_option relaxedAutoImplicit false
 
 /-!
-# Algebraic Program Well-Formedness Bridge (`ConAgua.RISCV.Bridge.CheckerWfStmt`)
+# Program Well-Formedness Bridge (`ConAgua.RISCV.Bridge.CheckerWfStmt`)
 
-Lifts `L.Compiler.{Expr,Cond,Stmt}.wf` to `ConAgua.RISCV.Compiler`-compatible predicates
-`exprOkTier0B`, `condOkTier0B`, `stmtOkTier0B`, and `progOkTier0B`, matching
+Defines `ConAgua.RISCV.Compiler`-compatible predicates `exprOkTier0B`, `condOkTier0B`,
+`stmtOkTier0B`, and `progOkTier0B`, matching
 `ConAgua.RISCV.Compiler.{exprOkB,condOkB,stmtOkB,progOkB}` everywhere **except** that
 `.ld32t a t i` / `.st32t a t i e` with an even constant tier (`t = .const 0`, matching
 `{expr,level,name}_{get,put}` on single-tier arrays `{64,65,66}`) only requires
 `tab.wordPosOkB (.t0 a)` rather than `tab.tieredOkB a`.
 
 Proves inside Lean's kernel (`[propext, Classical.choice, Quot.sound]`, zero `sorry`,
-zero `native_decide`, zero `bv_decide`):
-- `expr_wf_imp_exprOkTier0B`, `cond_wf_imp_condOkTier0B`, `stmt_wf_imp_stmtOkTier0B`
+zero `native_decide`, zero `bv_decide`) via the L-side fused scans (`CheckerProgScan`
+and `CheckerProgIScan`, without importing `ConAgua.Checker.ProgWf`):
 - `checkerProgMini_progOkTier0B : progOkTier0B checkerTabMini checkerProgMini = true`
 - `checkerProgIMini_progOkTier0B : progOkTier0B checkerTabMini checkerProgIMini = true`
 - Exact equivalence to `progOkConst0B` (checking literally `t = .const 0`) on both
@@ -340,283 +340,12 @@ private theorem tierA_const_eq (a : L.ArrId) (w : L.Word) :
   · simp [he, hwz.mpr he]
   · simp [he, (mt hwz.mp he)]
 
-private theorem tier32Ok_imp_tier32OkTier0B {t : L.Tab} {a : L.ArrId} {e : L.Expr}
-    (h : t.tier32Ok a e = true) :
-    tier32OkTier0B (toRiscvTab t) a e = true := by
-  cases e with
-  | const w =>
-    simp only [L.Tab.tier32Ok, L.Expr.constTier?] at h
-    rw [tierA_const_eq] at h
-    dsimp [tier32OkTier0B]
-    by_cases he : w.toNat % 2 = 0
-    · simp only [he, ↓reduceIte, beq_iff_eq] at h ⊢
-      exact dom64_imp_wordPosOkB h
-    · simp only [he, ↓reduceIte, beq_iff_eq] at h ⊢
-      exact dom64_tier1_imp_tieredOkB h
-  | var _ | len8 _ | len64 _ | glob _ | bin _ _ _ | cmpw _ _ _ | ld8 _ _
-  | ld64 _ _ | ldc _ _ | ld64t _ _ _ | ld32t _ _ _ | ld32h _ _ _ _ | len64t _ _ | ld8x8 _ _ =>
-    simp only [L.Tab.tier32Ok, L.Expr.constTier?] at h
-    dsimp [tier32OkTier0B]
-    exact dom64_tier1_imp_tieredOkB h
-
-/-! ## 3. Main Algebraic Lift (`L.Compiler.WF` → `*OkTier0B`) -/
-
-private theorem riscv_romIdx_eq_agua' (d : List UInt8) :
-    ∀ l : List UInt8, ConAgua.RISCV.Compiler.romIdx d l = L.romIdx d l
-  | [] => rfl
-  | _ :: rest => by
-    simp only [ConAgua.RISCV.Compiler.romIdx, L.romIdx, riscv_romIdx_eq_agua' d rest]
-
-private theorem romIdx_nil' : ∀ l : List UInt8, L.romIdx [] l = 0
-  | [] => rfl
-  | _ :: _ => rfl
-
-private theorem romOk_imp_romSliceOkB {t : L.Tab} {d : List UInt8}
-    (hok : L.Compiler.romOk t d = true) :
-    (toRiscvTab t).romSliceOkB d = true := by
-  cases d with
-  | nil =>
-    simp only [Tab.romSliceOkB, toRiscvTab, riscv_romIdx_eq_agua', romIdx_nil',
-      List.length_nil, Nat.add_zero, List.range_zero, List.all_nil, Bool.and_true, decide_eq_true_eq]
-    exact Nat.zero_le _
-  | cons b bs =>
-    have hpref : (b :: bs) <+: t.rom.drop (L.romIdx (b :: bs) t.rom) :=
-      List.isPrefixOf_iff_prefix.mp hok
-    have hlen : (b :: bs).length ≤ (t.rom.drop (L.romIdx (b :: bs) t.rom)).length := hpref.length_le
-    rw [List.length_drop] at hlen
-    have hpos : 0 < (b :: bs).length := by simp
-    have hbound : L.romIdx (b :: bs) t.rom + (b :: bs).length ≤ t.rom.length := by omega
-    simp only [Tab.romSliceOkB, toRiscvTab, riscv_romIdx_eq_agua', Bool.and_eq_true,
-      decide_eq_true_eq, List.all_eq_true, List.mem_range, beq_iff_eq]
-    refine ⟨hbound, fun j hj => ?_⟩
-    have hget := (hpref.getElem hj).symm
-    have hidx : L.romIdx (b :: bs) t.rom + j < t.rom.length := by omega
-    simp only [List.getElem_drop] at hget
-    rw [List.getElem?_eq_getElem hidx, List.getElem?_eq_getElem hj, hget]
-
-private theorem expr_wf_imp_exprOkTier0B_aux {t : L.Tab} {nl : Nat} :
-    ∀ {e : L.Expr},
-      L.Compiler.Expr.wf nl t e = true →
-      exprOkTier0B (toRiscvTab t) nl e = true
-  | .const _, _ | .var _, _ => by simp_all [L.Compiler.Expr.wf, exprOkTier0B]
-  | .glob _, h => by
-    simp only [L.Compiler.Expr.wf] at h
-    simp only [exprOkTier0B]
-    exact decide_eq_true (of_decide_eq_true h)
-  | .bin _ a b, h | .cmpw _ a b, h => by
-    simp only [L.Compiler.Expr.wf, Bool.and_eq_true] at h
-    simp only [exprOkTier0B, Bool.and_eq_true]
-    exact ⟨expr_wf_imp_exprOkTier0B_aux h.1, expr_wf_imp_exprOkTier0B_aux h.2⟩
-  | .ld8 a i, h => by
-    simp only [L.Compiler.Expr.wf, Bool.and_eq_true] at h
-    simp only [exprOkTier0B, Bool.and_eq_true]
-    exact ⟨dom8_imp_bytePosOkB h.1, expr_wf_imp_exprOkTier0B_aux h.2⟩
-  | .ld64 a i, h => by
-    simp only [L.Compiler.Expr.wf, Bool.and_eq_true] at h
-    simp only [exprOkTier0B, Bool.and_eq_true]
-    exact ⟨dom64_imp_wordPosOkB h.1, expr_wf_imp_exprOkTier0B_aux h.2⟩
-  | .len8 a, h => by
-    simpa [L.Compiler.Expr.wf, exprOkTier0B] using dom8_imp_bytePosOkB h
-  | .len64 a, h => by
-    simpa [L.Compiler.Expr.wf, exprOkTier0B] using dom64_imp_wordPosOkB h
-  | .ldc d i, h => by
-    simp only [L.Compiler.Expr.wf, Bool.and_eq_true] at h
-    simp only [exprOkTier0B, Bool.and_eq_true]
-    exact ⟨romOk_imp_romSliceOkB h.1, expr_wf_imp_exprOkTier0B_aux h.2⟩
-  | .ld64t a tt i, h | .ld32h a tt i _, h => by
-    simp only [L.Compiler.Expr.wf, Bool.and_eq_true] at h
-    simp only [exprOkTier0B, Bool.and_eq_true]
-    exact ⟨⟨dom64_tier1_imp_tieredOkB h.1.1, expr_wf_imp_exprOkTier0B_aux h.1.2⟩,
-           expr_wf_imp_exprOkTier0B_aux h.2⟩
-  | .ld32t a tt i, h => by
-    simp only [L.Compiler.Expr.wf, Bool.and_eq_true] at h
-    simp only [exprOkTier0B, Bool.and_eq_true]
-    exact ⟨⟨tier32Ok_imp_tier32OkTier0B h.1.1, expr_wf_imp_exprOkTier0B_aux h.1.2⟩,
-           expr_wf_imp_exprOkTier0B_aux h.2⟩
-  | .len64t a tt, h => by
-    simp only [L.Compiler.Expr.wf, Bool.and_eq_true] at h
-    simp only [exprOkTier0B, Bool.and_eq_true]
-    exact ⟨dom64_tier1_imp_tieredOkB h.1, expr_wf_imp_exprOkTier0B_aux h.2⟩
-  | .ld8x8 s i, h => by
-    simp only [L.Compiler.Expr.wf, Bool.and_eq_true] at h
-    cases s with
-    | arr a =>
-      simp only [L.Compiler.BSrc.wf] at h
-      simp only [exprOkTier0B, Bool.and_eq_true]
-      exact ⟨dom8_imp_bytePosOkB h.1, expr_wf_imp_exprOkTier0B_aux h.2⟩
-    | rom d₀ =>
-      simp only [L.Compiler.BSrc.wf, Bool.and_eq_true] at h
-      simp only [exprOkTier0B, Bool.and_eq_true]
-      exact ⟨romOk_imp_romSliceOkB h.1.1, expr_wf_imp_exprOkTier0B_aux h.2⟩
-
-theorem expr_wf_imp_exprOkTier0B {t : L.Tab} {nl : Nat} {e : L.Expr}
-    (h : L.Compiler.Expr.wf nl t e = true)
-    (_hne : ∀ d ∈ L.Expr.roms e, d ≠ []) :
-    exprOkTier0B (toRiscvTab t) nl e = true :=
-  expr_wf_imp_exprOkTier0B_aux h
-
-private theorem cond_wf_imp_condOkTier0B_aux {t : L.Tab} {nl : Nat} :
-    ∀ {c : L.Cond},
-      L.Compiler.Cond.wf nl t c = true →
-      condOkTier0B (toRiscvTab t) nl c = true
-  | .cmp _ a b, h => by
-    simp only [L.Compiler.Cond.wf, Bool.and_eq_true] at h
-    simp only [condOkTier0B, Bool.and_eq_true]
-    exact ⟨expr_wf_imp_exprOkTier0B_aux h.1, expr_wf_imp_exprOkTier0B_aux h.2⟩
-  | .and p q, h | .or p q, h => by
-    simp only [L.Compiler.Cond.wf, Bool.and_eq_true] at h
-    simp only [condOkTier0B, Bool.and_eq_true]
-    exact ⟨cond_wf_imp_condOkTier0B_aux h.1, cond_wf_imp_condOkTier0B_aux h.2⟩
-  | .not p, h => cond_wf_imp_condOkTier0B_aux (c := p) h
-
-theorem cond_wf_imp_condOkTier0B {t : L.Tab} {nl : Nat} {c : L.Cond}
-    (h : L.Compiler.Cond.wf nl t c = true)
-    (_hne : ∀ d ∈ L.Cond.roms c, d ≠ []) :
-    condOkTier0B (toRiscvTab t) nl c = true :=
-  cond_wf_imp_condOkTier0B_aux h
-
-private theorem warr_wf_imp_warrOkTier0B {t : L.Tab} {nl : Nat} :
-    ∀ {w : L.WArr},
-      L.Compiler.WArr.wf nl t w = true →
-      warrOkTier0B (toRiscvTab t) nl w = true
-  | .plain a, h => by
-    simpa [L.Compiler.WArr.wf, warrOkTier0B] using dom64_imp_wordPosOkB h
-  | .tier a tt, h => by
-    simp only [L.Compiler.WArr.wf, Bool.and_eq_true] at h
-    simp only [warrOkTier0B, Bool.and_eq_true]
-    exact ⟨dom64_tier1_imp_tieredOkB h.1.1, expr_wf_imp_exprOkTier0B_aux h.2⟩
-
-private theorem bsrc_wf_imp_bsrcOkB {t : L.Tab} :
-    ∀ {s : L.BSrc},
-      L.Compiler.BSrc.wf t s = true →
-      bsrcOkB (toRiscvTab t) s = true
-  | .arr a, h => by simpa [L.Compiler.BSrc.wf, bsrcOkB] using dom8_imp_bytePosOkB h
-  | .rom d₀, h => by
-    simp only [L.Compiler.BSrc.wf, Bool.and_eq_true] at h
-    simpa [bsrcOkB] using romOk_imp_romSliceOkB h.1
-
-private theorem opndWf_imp_exprOkTier0B {t : L.Tab} {nl : Nat} {e : L.Expr}
-    (h : L.Compiler.Expr.opndWf nl t e = true) :
-    exprOkTier0B (toRiscvTab t) nl e = true := by
-  simp only [L.Compiler.Expr.opndWf, Bool.and_eq_true] at h
-  exact expr_wf_imp_exprOkTier0B_aux h.2
-
-private theorem stmt_wf_imp_stmtOkTier0B_aux {t : L.Tab} {p : L.Prog} {nl : Nat} :
-    ∀ {inLoop : Bool} {s : L.Stmt},
-      L.Compiler.Stmt.wf p nl t s = true →
-      brkOkL inLoop s = true →
-      noSt8L s = true →
-      stmtOkTier0B (toRiscvTab t) p nl inLoop s = true
-  | _, .skip, _, _, _ => rfl
-  | _, .brk, _, hbrk, _ => by simpa [brkOkL, stmtOkTier0B] using hbrk
-  | _, .abort e, h, _, _ => by
-    simpa [L.Compiler.Stmt.wf, stmtOkTier0B] using expr_wf_imp_exprOkTier0B_aux h
-  | _, .set _ e, h, _, _ | _, .gset _ e, h, _, _ => by
-    simp only [L.Compiler.Stmt.wf, Bool.and_eq_true] at h
-    simp only [stmtOkTier0B, Bool.and_eq_true]
-    exact ⟨h.1, expr_wf_imp_exprOkTier0B_aux h.2⟩
-  | _, .st8 _ _ _, _, _, hnost8 => by cases hnost8
-  | _, .st64 _ i e, h, _, _ => by
-    simp only [L.Compiler.Stmt.wf, Bool.and_eq_true] at h
-    simp only [stmtOkTier0B, Bool.and_eq_true]
-    exact ⟨⟨dom64_imp_wordPosOkB h.1.1, expr_wf_imp_exprOkTier0B_aux h.1.2⟩,
-           expr_wf_imp_exprOkTier0B_aux h.2⟩
-  | _, .seq s₁ s₂, h, hbrk, hnost8 => by
-    simp only [L.Compiler.Stmt.wf, brkOkL, noSt8L, Bool.and_eq_true] at h hbrk hnost8
-    simp only [stmtOkTier0B, Bool.and_eq_true]
-    exact ⟨stmt_wf_imp_stmtOkTier0B_aux h.1 hbrk.1 hnost8.1,
-           stmt_wf_imp_stmtOkTier0B_aux h.2 hbrk.2 hnost8.2⟩
-  | _, .ite c s₁ s₂, h, hbrk, hnost8 => by
-    simp only [L.Compiler.Stmt.wf, brkOkL, noSt8L, Bool.and_eq_true] at h hbrk hnost8
-    simp only [stmtOkTier0B, Bool.and_eq_true]
-    exact ⟨⟨cond_wf_imp_condOkTier0B_aux h.1.1, stmt_wf_imp_stmtOkTier0B_aux h.1.2 hbrk.1 hnost8.1⟩,
-           stmt_wf_imp_stmtOkTier0B_aux h.2 hbrk.2 hnost8.2⟩
-  | _, .while c s, h, hbrk, hnost8 => by
-    simp only [L.Compiler.Stmt.wf, brkOkL, noSt8L, Bool.and_eq_true] at h hbrk hnost8
-    simp only [stmtOkTier0B, Bool.and_eq_true]
-    exact ⟨cond_wf_imp_condOkTier0B_aux h.1, stmt_wf_imp_stmtOkTier0B_aux h.2 hbrk hnost8⟩
-  | _, .ret es, h, _, _ => by
-    simp only [L.Compiler.Stmt.wf, Bool.and_eq_true, List.all_eq_true] at h
-    simp only [stmtOkTier0B, Bool.and_eq_true, List.all_eq_true]
-    refine ⟨decide_eq_true (of_decide_eq_true h.2), ?_⟩
-    intro e he
-    exact expr_wf_imp_exprOkTier0B_aux (h.1 e he)
-  | _, .call xs f args, h, _, _ => by
-    simp only [L.Compiler.Stmt.wf, Bool.and_eq_true, List.all_eq_true] at h
-    simp only [stmtOkTier0B, Bool.and_eq_true,
-      List.all_eq_true]
-    rcases h with ⟨⟨⟨hxs, _hres⟩, hargs⟩, hcall⟩
-    refine ⟨⟨?_, hxs⟩, ?_⟩
-    · cases hlook : p.lookup f with
-      | none => rw [hlook] at hcall; cases hcall
-      | some fd => simp
-    · intro e he
-      exact expr_wf_imp_exprOkTier0B_aux (hargs e he)
-  | _, .st64t a tt i e, h, _, _ => by
-    simp only [L.Compiler.Stmt.wf, Bool.and_eq_true] at h
-    simp only [stmtOkTier0B, Bool.and_eq_true]
-    exact ⟨⟨⟨dom64_tier1_imp_tieredOkB h.1.1.1.1, expr_wf_imp_exprOkTier0B_aux h.1.1.2⟩,
-             expr_wf_imp_exprOkTier0B_aux h.1.2⟩, expr_wf_imp_exprOkTier0B_aux h.2⟩
-  | _, .st32t a tt i e, h, _, _ => by
-    simp only [L.Compiler.Stmt.wf, Bool.and_eq_true] at h
-    simp only [stmtOkTier0B, Bool.and_eq_true]
-    exact ⟨⟨⟨tier32Ok_imp_tier32OkTier0B h.1.1.1.1, expr_wf_imp_exprOkTier0B_aux h.1.1.2⟩,
-             expr_wf_imp_exprOkTier0B_aux h.1.2⟩, expr_wf_imp_exprOkTier0B_aux h.2⟩
-  | _, .copy64 dst di src si n, h, _, _ => by
-    simp only [L.Compiler.Stmt.wf, Bool.and_eq_true] at h
-    simp only [stmtOkTier0B, Bool.and_eq_true]
-    exact ⟨⟨⟨⟨warr_wf_imp_warrOkTier0B h.1.1.1.1, opndWf_imp_exprOkTier0B h.1.1.1.2⟩,
-              warr_wf_imp_warrOkTier0B h.1.1.2⟩, opndWf_imp_exprOkTier0B h.1.2⟩,
-              opndWf_imp_exprOkTier0B h.2⟩
-  | _, .copy8w dst di src si n, h, _, _ => by
-    simp only [L.Compiler.Stmt.wf, Bool.and_eq_true] at h
-    simp only [stmtOkTier0B, Bool.and_eq_true]
-    exact ⟨⟨⟨⟨warr_wf_imp_warrOkTier0B h.1.1.1.1, opndWf_imp_exprOkTier0B h.1.1.1.2⟩,
-              bsrc_wf_imp_bsrcOkB h.1.1.2⟩, opndWf_imp_exprOkTier0B h.1.2⟩,
-              opndWf_imp_exprOkTier0B h.2⟩
-  | _, .scan8 x s i e c, h, _, _ => by
-    simp only [L.Compiler.Stmt.wf, Bool.and_eq_true, beq_iff_eq] at h
-    simp only [stmtOkTier0B, Bool.and_eq_true]
-    have hclen : 256 ≤ c.length := by omega
-    refine ⟨⟨⟨⟨⟨h.1.1.1.1.1, bsrc_wf_imp_bsrcOkB h.1.1.1.1.2⟩, opndWf_imp_exprOkTier0B h.1.1.1.2⟩,
-              opndWf_imp_exprOkTier0B h.1.1.2⟩, by simpa using hclen⟩, romOk_imp_romSliceOkB h.2⟩
-
-theorem stmt_wf_imp_stmtOkTier0B {t : L.Tab} {p : L.Prog} {nl : Nat}
-    {inLoop : Bool} {s : L.Stmt}
-    (h : L.Compiler.Stmt.wf p nl t s = true)
-    (hbrk : brkOkL inLoop s = true)
-    (hnost8 : noSt8L s = true)
-    (_hne : ∀ d ∈ L.Stmt.roms s, d ≠ []) :
-    stmtOkTier0B (toRiscvTab t) p nl inLoop s = true :=
-  stmt_wf_imp_stmtOkTier0B_aux h hbrk hnost8
-
 private theorem le_numLocalsFn (fd : L.FunDecl) :
     fd.nlocals ≤ numLocalsFn fd := by
   simp only [numLocalsFn]
   omega
 
-/-! ## 4. Top-Level `checkerProgIMini_progOkTier0B` -/
-
-theorem checkerProgIMini_progOkTier0B :
-    progOkTier0B checkerTabMini checkerProgIMini = true := by
-  have hwf := L.Checker.checkerProgI_wf
-  rw [L.Compiler.Prog.wf_eq] at hwf
-  simp only [L.Compiler.Prog.wfSpec, Bool.and_eq_true, List.all_eq_true] at hwf
-  have hall := hwf.1.1
-  have hbc := checkerProgI_brk_const0_all
-  simp only [progOkTier0B, Bool.and_eq_true]
-  refine ⟨⟨⟨checkerTabMini_arrAtOkB, by simpa using checkerTabMini_nres_pos⟩,
-    decide_eq_true checkerProgIMini_fnNames_nodup⟩, ?_⟩
-  simp only [checkerProgIMini, checkerTabMini, List.all_eq_true]
-  intro x hx
-  have hfx := hall x hx
-  rw [L.Compiler.FunDecl.wf_eq] at hfx
-  simp only [L.Compiler.FunDecl.wfSpec, Bool.and_eq_true] at hfx
-  have hbcx := hbc x hx
-  exact stmtOkTier0B_mono (le_numLocalsFn x.2)
-    (stmt_wf_imp_stmtOkTier0B_aux hfx.1.2 hbcx.1 hbcx.2.2)
-
-/-! ## 5. Top-Level `checkerProgMini_progOkTier0B` (via Fused `CheckerProgScan`) -/
+/-! ## 3. Top-Level `checkerProgMini_progOkTier0B` & `checkerProgIMini_progOkTier0B` (via Fused Scans) -/
 
 private theorem fastDom8_sound {a : L.ArrId}
     (h : fastDom8 checkerLmapLit 2 a = true) : L.Checker.checkerTab.dom8 a = true := by
@@ -633,14 +362,21 @@ private theorem fastDom64_sound {s : L.TieredArray}
 private theorem fastTier32_sound {a : L.ArrId} {e : L.Expr}
     (h : fastTier32 checkerLmapLit 2 a e = true) :
     tier32OkTier0B checkerTabMini a e = true := by
-  apply tier32Ok_imp_tier32OkTier0B
   cases e with
   | const w =>
     simp only [fastTier32, Bool.and_eq_true] at h
-    exact fastDom64_sound h.2
+    have hd := fastDom64_sound h.2
+    rw [tierA_const_eq] at hd
+    dsimp [tier32OkTier0B]
+    by_cases he : w.toNat % 2 = 0
+    · simp only [he, ↓reduceIte, beq_iff_eq] at hd ⊢
+      exact dom64_imp_wordPosOkB hd
+    · simp only [he, ↓reduceIte, beq_iff_eq] at hd ⊢
+      exact dom64_tier1_imp_tieredOkB hd
   | var _ | len8 _ | len64 _ | glob _ | bin _ _ _ | cmpw _ _ _ | ld8 _ _
   | ld64 _ _ | ldc _ _ | ld64t _ _ _ | ld32t _ _ _ | ld32h _ _ _ _ | len64t _ _ | ld8x8 _ _ =>
-    exact fastDom64_sound h
+    dsimp [tier32OkTier0B]
+    exact dom64_tier1_imp_tieredOkB (fastDom64_sound h)
 
 private theorem fastExpr_sound {nl : Nat} : ∀ {e : L.Expr},
     fastExpr checkerLmapLit 2 12 nl e = true →
@@ -738,13 +474,12 @@ private theorem fastBSrc_sound : ∀ {s : L.BSrc},
     simp only [L.BSrc.roms, List.mem_singleton] at hr
     simpa [bsrcOkB] using hr d₀ rfl
 
-private theorem fastStmt_sound {nl : Nat}
-    (htree : ∀ f, L.Checker.checkerProg_wf.tree.find (L.nameCode f) =
-      (L.Checker.checkerProg.lookup f).map (·.nparams)) :
+private theorem fastStmt_sound {p : L.Prog} {pt : L.NTree} {nl : Nat}
+    (htree : ∀ f, pt.find (L.nameCode f) = (p.lookup f).map (·.nparams)) :
     ∀ {inLoop : Bool} {s : L.Stmt},
-      fastStmt checkerLmapLit 2 12 10 L.Checker.checkerProg_wf.tree nl inLoop s = true →
+      fastStmt checkerLmapLit 2 12 10 pt nl inLoop s = true →
       (∀ d ∈ L.Stmt.roms s, checkerTabMini.romSliceOkB d = true) →
-      stmtOkTier0B checkerTabMini checkerProgMini nl inLoop s = true
+      stmtOkTier0B checkerTabMini p nl inLoop s = true
   | _, .skip, _, _ => rfl
   | _, .brk, h, _ => h
   | _, .abort e, h, hr => fastExpr_sound h hr
@@ -793,11 +528,10 @@ private theorem fastStmt_sound {nl : Nat}
   | _, .call xs f args, h, hr => by
     simp only [fastStmt, Bool.and_eq_true, List.all_eq_true,
       L.Stmt.roms, List.mem_flatMap] at h hr
-    simp only [stmtOkTier0B, checkerProgMini,
-      Bool.and_eq_true, List.all_eq_true]
+    simp only [stmtOkTier0B, Bool.and_eq_true, List.all_eq_true]
     rw [htree f] at h
     refine ⟨⟨?_, of_decide_eq_true h.1.2⟩, ?_⟩
-    · cases hlook : L.Checker.checkerProg.lookup f with
+    · cases hlook : p.lookup f with
       | none => rw [hlook] at h; cases h.1.1
       | some fd => simp
     · intro e he
@@ -854,6 +588,18 @@ theorem checkerProgMini_progOkTier0B :
   intro x hx
   exact stmtOkTier0B_mono (le_numLocalsFn x.2)
     (fastStmt_sound htree (checkerProg_fastStmt_all x hx) (hroms x hx))
+
+theorem checkerProgIMini_progOkTier0B :
+    progOkTier0B checkerTabMini checkerProgIMini = true := by
+  have htree := (L.progTree_spec L.Checker.checkerProgI_wf.tree_eq).2
+  have hroms := checkerTabMini_romSlices_ok.2
+  simp only [progOkTier0B, Bool.and_eq_true]
+  refine ⟨⟨⟨checkerTabMini_arrAtOkB, by simpa using checkerTabMini_nres_pos⟩,
+    decide_eq_true checkerProgIMini_fnNames_nodup⟩, ?_⟩
+  simp only [checkerProgIMini, List.all_eq_true]
+  intro x hx
+  exact stmtOkTier0B_mono (le_numLocalsFn x.2)
+    (fastStmt_sound htree (checkerProgI_fastStmt_all x hx) (hroms x hx))
 
 /-! ## 6. Strict `t = .const 0` Specialization (`progOkConst0B`) -/
 
@@ -1202,7 +948,7 @@ private theorem checkerProgI_const0Only :
     checkerProgIMini.all (fun (_, fd) => const0OnlyS fd.body) = true := by
   simp only [checkerProgIMini, List.all_eq_true]
   intro x hx
-  exact const0OnlyL_S_sound (checkerProgI_brk_const0_all x hx).2.1
+  exact fastStmt_const0 (checkerProgI_fastStmt_all x hx)
 
 theorem checkerProgMini_progOkConst0B :
     progOkConst0B checkerTabMini checkerProgMini = true := by
@@ -1291,15 +1037,6 @@ theorem checkerProgMini_progOkB :
 theorem checkerProgIMini_progOkB :
     ConAgua.RISCV.Compiler.progOkB checkerTabMini checkerProgIMini = true := by
   rw [← progOkTier0B_eq]; exact checkerProgIMini_progOkTier0B
-
-/-- info: 'ConAgua.RISCV.Bridge.expr_wf_imp_exprOkTier0B' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms expr_wf_imp_exprOkTier0B
-
-/-- info: 'ConAgua.RISCV.Bridge.cond_wf_imp_condOkTier0B' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms cond_wf_imp_condOkTier0B
-
-/-- info: 'ConAgua.RISCV.Bridge.stmt_wf_imp_stmtOkTier0B' depends on axioms: [propext, Classical.choice, Quot.sound] -/
-#guard_msgs in #print axioms stmt_wf_imp_stmtOkTier0B
 
 /-- info: 'ConAgua.RISCV.Bridge.checkerProgMini_progOkTier0B' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms checkerProgMini_progOkTier0B

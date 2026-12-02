@@ -9,7 +9,7 @@ relaxedAutoImplicit = false
 [[require]]
 name = "ConAgua"
 git = "https://github.com/leanprover/con-agua"
-rev = "e45c4788fd65e6f1e6e71a99ec7b4423c49850a8"
+rev = "c6aa8caa79dc6d56fa76232c55252d6467bd195c"
 
 [[lean_lib]]
 name = "ConAguaRISCV"

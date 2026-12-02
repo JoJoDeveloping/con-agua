@@ -1,5 +1,6 @@
 import Lean
-import ConAgua.Checker.ProgWf
+import ConAgua.Checker.ProgTreeI
+import ConAgua.Checker.ProgTab
 import ConAgua.Checker.ProgTree
 
 set_option autoImplicit false

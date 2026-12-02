@@ -1,4 +1,4 @@
-import ConAgua.Checker.ProgWf
+import ConAgua.Checker.ProgTreeI
 import ConAgua.Checker.ProgTree
 import ConAguaRISCV.Compiler.ProgSimMain
 import ConAguaRISCV.Bridge.CheckerIso
@@ -124,57 +124,6 @@ private theorem fnMinRetL_pos (fd : L.FunDecl) : 1 ≤ fnMinRetL fd := by
     | none => simp
     | some k => exact stmtMinRetRawL_pos fd.body h
 
-private theorem stmt_wf_imp_stmtArgsOkB {p : L.Prog} {rt : L.NTree}
-    (hrt : ∀ x ∈ p, (rt.find (L.nameCode x.1)).getD 1 ≤ fnMinRetL x.2) :
-    ∀ {nl : Nat} {tab : L.Tab} {s : L.Stmt},
-      L.Compiler.Stmt.wf p nl tab s = true →
-      stmtRetOkNTree rt s = true →
-      stmtArgsOkB p s = true
-  | _, _, .skip, _, _ | _, _, .brk, _, _ | _, _, .abort _, _, _ | _, _, .set _ _, _, _
-  | _, _, .st8 _ _ _, _, _ | _, _, .st64 _ _ _, _, _ | _, _, .ret _, _, _ | _, _, .gset _ _, _, _
-  | _, _, .st64t _ _ _ _, _, _ | _, _, .copy64 _ _ _ _ _, _, _
-  | _, _, .copy8w _ _ _ _ _, _, _ | _, _, .scan8 _ _ _ _ _, _, _ | _, _, .st32t _ _ _ _, _, _ => rfl
-  | nl, tab, .seq s₁ s₂, h, hr => by
-    simp only [L.Compiler.Stmt.wf, Bool.and_eq_true] at h
-    simp only [stmtRetOkNTree, Bool.and_eq_true] at hr
-    simp only [stmtArgsOkB, Bool.and_eq_true]
-    exact ⟨stmt_wf_imp_stmtArgsOkB hrt h.1 hr.1, stmt_wf_imp_stmtArgsOkB hrt h.2 hr.2⟩
-  | nl, tab, .ite c s₁ s₂, h, hr => by
-    simp only [L.Compiler.Stmt.wf, Bool.and_eq_true] at h
-    simp only [stmtRetOkNTree, Bool.and_eq_true] at hr
-    simp only [stmtArgsOkB, Bool.and_eq_true]
-    exact ⟨stmt_wf_imp_stmtArgsOkB hrt h.1.2 hr.1, stmt_wf_imp_stmtArgsOkB hrt h.2 hr.2⟩
-  | nl, tab, .while c s, h, hr => by
-    simp only [L.Compiler.Stmt.wf, Bool.and_eq_true] at h
-    simp only [stmtRetOkNTree] at hr
-    simp only [stmtArgsOkB]
-    exact stmt_wf_imp_stmtArgsOkB hrt h.2 hr
-  | nl, tab, .call xs f args, h, hr => by
-    simp only [L.Compiler.Stmt.wf, Bool.and_eq_true] at h
-    simp only [stmtArgsOkB]
-    rcases h with ⟨_, hcall⟩
-    cases hlook : p.lookup f with
-    | none => rw [hlook] at hcall; cases hcall
-    | some fd =>
-      rw [hlook] at hcall
-      have heq : args.length = fd.nparams := by simpa using hcall
-      have hmem : (f, fd) ∈ p := mem_of_lookup_some_wf p hlook
-      have hbound := hrt (f, fd) hmem
-      simp only [Bool.and_eq_true, decide_eq_true_eq]
-      refine ⟨heq, ?_⟩
-      change xs.length ≤ fnMinRet fd
-      rw [fnMinRetL_eq]
-      dsimp only [stmtRetOkNTree] at hr
-      by_cases h1 : xs.length ≤ 1
-      · exact Nat.le_trans h1 (fnMinRetL_pos fd)
-      · simp only [h1, ↓reduceIte] at hr
-        cases hf : rt.find (L.nameCode f) with
-        | none => rw [hf] at hr; cases hr
-        | some r =>
-          rw [hf] at hr hbound
-          simp only [Option.getD_some] at hbound
-          exact Nat.le_trans (of_decide_eq_true hr) hbound
-
 private def stmtArgsOkNTree (t rt : L.NTree) : L.Stmt → Bool
   | .seq s₁ s₂ => stmtArgsOkNTree t rt s₁ && stmtArgsOkNTree t rt s₂
   | .ite _ s₁ s₂ => stmtArgsOkNTree t rt s₁ && stmtArgsOkNTree t rt s₂
@@ -245,8 +194,8 @@ private theorem romIdx_nil : ∀ l : List UInt8, L.romIdx [] l = 0
   | [] => rfl
   | _ :: _ => rfl
 
-private theorem romSliceOkB_of_agua_romOk (t : L.Tab) (d : List UInt8)
-    (hok : L.Compiler.romOk t d = true) :
+private theorem romSliceOkB_of_isPrefixOf (t : L.Tab) (d : List UInt8)
+    (hok : d.isPrefixOf (t.rom.drop (L.romIdx d t.rom)) = true) :
     (toRiscvTab t).romSliceOkB d = true := by
   cases d with
   | nil =>
@@ -268,174 +217,20 @@ private theorem romSliceOkB_of_agua_romOk (t : L.Tab) (d : List UInt8)
     simp only [List.getElem_drop] at hget
     rw [List.getElem?_eq_getElem hidx, List.getElem?_eq_getElem hj, hget]
 
-private theorem bsrc_wf_roms {tab : L.Tab} : ∀ {b : L.BSrc},
-    L.Compiler.BSrc.wf tab b = true → ∀ d ∈ L.BSrc.roms b, L.Compiler.romOk tab d = true
-  | .arr _, _, d, hd => by simp [L.BSrc.roms] at hd
-  | .rom d₀, h, d, hd => by
-    simp only [L.Compiler.BSrc.wf, L.BSrc.roms, L.Compiler.romOk,
-      Bool.and_eq_true, List.mem_singleton] at h hd ⊢
-    subst hd; exact h.1
-
-private theorem expr_wf_roms {nl : Nat} {tab : L.Tab} : ∀ {e : L.Expr},
-    L.Compiler.Expr.wf nl tab e = true → ∀ d ∈ L.Expr.roms e, L.Compiler.romOk tab d = true
-  | .const _, _, d, hd | .var _, _, d, hd | .len8 _, _, d, hd | .len64 _, _, d, hd
-  | .glob _, _, d, hd => by simp [L.Expr.roms] at hd
-  | .bin _ a b, h, d, hd | .cmpw _ a b, h, d, hd => by
-    simp only [L.Compiler.Expr.wf, Bool.and_eq_true, L.Expr.roms, List.mem_append] at h hd
-    rcases hd with hd | hd
-    · exact expr_wf_roms h.1 d hd
-    · exact expr_wf_roms h.2 d hd
-  | .ld8 _ i, h, d, hd | .ld64 _ i, h, d, hd => by
-    simp only [L.Compiler.Expr.wf, Bool.and_eq_true, L.Expr.roms] at h hd
-    exact expr_wf_roms h.2 d hd
-  | .ldc d₀ i, h, d, hd => by
-    simp only [L.Compiler.Expr.wf, Bool.and_eq_true, L.Expr.roms, List.mem_cons] at h hd
-    rcases hd with rfl | hd
-    · exact h.1
-    · exact expr_wf_roms h.2 d hd
-  | .ld64t _ t i, h, d, hd | .ld32t _ t i, h, d, hd | .ld32h _ t i _, h, d, hd => by
-    simp only [L.Compiler.Expr.wf, Bool.and_eq_true, L.Expr.roms, List.mem_append] at h hd
-    rcases hd with hd | hd
-    · exact expr_wf_roms h.1.2 d hd
-    · exact expr_wf_roms h.2 d hd
-  | .len64t _ t, h, d, hd => by
-    simp only [L.Compiler.Expr.wf, Bool.and_eq_true, L.Expr.roms] at h hd
-    exact expr_wf_roms h.2 d hd
-  | .ld8x8 b i, h, d, hd => by
-    simp only [L.Compiler.Expr.wf, Bool.and_eq_true, L.Expr.roms, List.mem_append] at h hd
-    rcases hd with hd | hd
-    · exact bsrc_wf_roms h.1 d hd
-    · exact expr_wf_roms h.2 d hd
-
-private theorem cond_wf_roms {nl : Nat} {tab : L.Tab} : ∀ {c : L.Cond},
-    L.Compiler.Cond.wf nl tab c = true → ∀ d ∈ L.Cond.roms c, L.Compiler.romOk tab d = true
-  | .cmp _ a b, h, d, hd => by
-    simp only [L.Compiler.Cond.wf, Bool.and_eq_true, L.Cond.roms, List.mem_append] at h hd
-    rcases hd with hd | hd
-    · exact expr_wf_roms h.1 d hd
-    · exact expr_wf_roms h.2 d hd
-  | .and p q, h, d, hd | .or p q, h, d, hd => by
-    simp only [L.Compiler.Cond.wf, Bool.and_eq_true, L.Cond.roms, List.mem_append] at h hd
-    rcases hd with hd | hd
-    · exact cond_wf_roms h.1 d hd
-    · exact cond_wf_roms h.2 d hd
-  | .not p, h, d, hd => cond_wf_roms (c := p) h d hd
-
-private theorem warr_wf_roms {nl : Nat} {tab : L.Tab} : ∀ {w : L.WArr},
-    L.Compiler.WArr.wf nl tab w = true → ∀ d ∈ L.WArr.roms w, L.Compiler.romOk tab d = true
-  | .plain _, _, d, hd => by simp [L.WArr.roms] at hd
-  | .tier _ t, h, d, hd => by
-    simp only [L.Compiler.WArr.wf, Bool.and_eq_true, L.WArr.roms] at h hd
-    exact expr_wf_roms h.2 d hd
-
-private theorem opnd_wf_roms {nl : Nat} {tab : L.Tab} {e : L.Expr}
-    (h : L.Compiler.Expr.opndWf nl tab e = true) :
-    ∀ d ∈ L.Expr.roms e, L.Compiler.romOk tab d = true := by
-  simp only [L.Compiler.Expr.opndWf, Bool.and_eq_true] at h
-  exact expr_wf_roms h.2
-
-private theorem stmt_wf_roms {p : L.Prog} {nl : Nat} {tab : L.Tab} : ∀ {s : L.Stmt},
-    L.Compiler.Stmt.wf p nl tab s = true → ∀ d ∈ L.Stmt.roms s, L.Compiler.romOk tab d = true
-  | .skip, _, d, hd | .brk, _, d, hd => by simp [L.Stmt.roms] at hd
-  | .abort e, h, d, hd => expr_wf_roms h d hd
-  | .set _ e, h, d, hd | .gset _ e, h, d, hd => by
-    simp only [L.Compiler.Stmt.wf, Bool.and_eq_true, L.Stmt.roms] at h hd
-    exact expr_wf_roms h.2 d hd
-  | .st8 _ i e, h, d, hd | .st64 _ i e, h, d, hd => by
-    simp only [L.Compiler.Stmt.wf, Bool.and_eq_true, L.Stmt.roms, List.mem_append] at h hd
-    rcases hd with hd | hd
-    · exact expr_wf_roms h.1.2 d hd
-    · exact expr_wf_roms h.2 d hd
-  | .seq s₁ s₂, h, d, hd => by
-    simp only [L.Compiler.Stmt.wf, Bool.and_eq_true, L.Stmt.roms, List.mem_append] at h hd
-    rcases hd with hd | hd
-    · exact stmt_wf_roms h.1 d hd
-    · exact stmt_wf_roms h.2 d hd
-  | .ite c s₁ s₂, h, d, hd => by
-    simp only [L.Compiler.Stmt.wf, Bool.and_eq_true, L.Stmt.roms, List.mem_append] at h hd
-    rcases hd with (hd | hd) | hd
-    · exact cond_wf_roms h.1.1 d hd
-    · exact stmt_wf_roms h.1.2 d hd
-    · exact stmt_wf_roms h.2 d hd
-  | .while c s, h, d, hd => by
-    simp only [L.Compiler.Stmt.wf, Bool.and_eq_true, L.Stmt.roms, List.mem_append] at h hd
-    rcases hd with hd | hd
-    · exact cond_wf_roms h.1 d hd
-    · exact stmt_wf_roms h.2 d hd
-  | .ret es, h, d, hd => by
-    simp only [L.Compiler.Stmt.wf, Bool.and_eq_true, List.all_eq_true,
-      L.Stmt.roms, List.mem_flatMap] at h hd
-    rcases hd with ⟨e, he, hd⟩
-    exact expr_wf_roms (h.1 e he) d hd
-  | .call _ _ args, h, d, hd => by
-    simp only [L.Compiler.Stmt.wf, Bool.and_eq_true, List.all_eq_true,
-      L.Stmt.roms, List.mem_flatMap] at h hd
-    rcases hd with ⟨e, he, hd⟩
-    exact expr_wf_roms (h.1.2 e he) d hd
-  | .st64t _ t i e, h, d, hd | .st32t _ t i e, h, d, hd => by
-    simp only [L.Compiler.Stmt.wf, Bool.and_eq_true, L.Stmt.roms, List.mem_append] at h hd
-    rcases hd with (hd | hd) | hd
-    · exact expr_wf_roms h.1.1.2 d hd
-    · exact expr_wf_roms h.1.2 d hd
-    · exact expr_wf_roms h.2 d hd
-  | .copy64 dst di src si n, h, d, hd => by
-    simp only [L.Compiler.Stmt.wf, Bool.and_eq_true, L.Stmt.roms, List.mem_append] at h hd
-    rcases hd with (((hd | hd) | hd) | hd) | hd
-    · exact warr_wf_roms h.1.1.1.1 d hd
-    · exact opnd_wf_roms h.1.1.1.2 d hd
-    · exact warr_wf_roms h.1.1.2 d hd
-    · exact opnd_wf_roms h.1.2 d hd
-    · exact opnd_wf_roms h.2 d hd
-  | .copy8w dst di src si n, h, d, hd => by
-    simp only [L.Compiler.Stmt.wf, Bool.and_eq_true, L.Stmt.roms, List.mem_append] at h hd
-    rcases hd with (((hd | hd) | hd) | hd) | hd
-    · exact warr_wf_roms h.1.1.1.1 d hd
-    · exact opnd_wf_roms h.1.1.1.2 d hd
-    · exact bsrc_wf_roms h.1.1.2 d hd
-    · exact opnd_wf_roms h.1.2 d hd
-    · exact opnd_wf_roms h.2 d hd
-  | .scan8 _ s i e c, h, d, hd => by
-    simp only [L.Compiler.Stmt.wf, Bool.and_eq_true, L.Stmt.roms,
-      List.mem_cons, List.not_mem_nil, or_false, List.mem_append] at h hd
-    rcases hd with ((hd | hd) | hd) | rfl
-    · exact bsrc_wf_roms h.1.1.1.1.2 d hd
-    · exact opnd_wf_roms h.1.1.1.2 d hd
-    · exact opnd_wf_roms h.1.1.2 d hd
-    · exact h.2
+kernel_eq_true allowedRomsLit_romOk_b :
+  allowedRomsLit.all fun d =>
+    d.isPrefixOf (L.Checker.checkerTab.rom.drop (L.romIdx d L.Checker.checkerTab.rom))
 
 /-- Cached ROM-slice checker over `checkerAllowedRoms`. -/
 def romSliceOkFast (d : List UInt8) : Bool :=
   checkerAllowedRoms.elem d
 
-private theorem checkerProgI_roms_ok :
-    ∀ x ∈ L.Checker.checkerProgI, ∀ d ∈ L.Stmt.roms x.2.body,
-      L.Compiler.romOk L.Checker.checkerTab d = true := by
-  have hwf := L.Checker.checkerProgI_wf
-  rw [L.Compiler.Prog.wf_eq] at hwf
-  simp only [L.Compiler.Prog.wfSpec, Bool.and_eq_true, List.all_eq_true] at hwf
-  intro x hx d hd
-  have hfx := hwf.1.1 x hx
-  rw [L.Compiler.FunDecl.wf_eq] at hfx
-  simp only [L.Compiler.FunDecl.wfSpec, Bool.and_eq_true] at hfx
-  exact stmt_wf_roms hfx.1.2 d hd
-
-private theorem checkerProgI_romSlices_ok :
-    ∀ x ∈ L.Checker.checkerProgI, ∀ d ∈ L.Stmt.roms x.2.body,
-      checkerTabMini.romSliceOkB d = true := by
-  intro x hx d hd
-  exact romSliceOkB_of_agua_romOk L.Checker.checkerTab d (checkerProgI_roms_ok x hx d hd)
-
 /-- Soundness of the cached ROM slice predicate `romSliceOkFast` against `Tab.romSliceOkB`. -/
 theorem romSliceOkFast_sound {d : List UInt8} (h : romSliceOkFast d = true) :
     checkerTabMini.romSliceOkB d = true := by
-  simp only [romSliceOkFast, checkerAllowedRoms, List.elem_eq_mem, decide_eq_true_eq,
-    List.mem_flatMap] at h
-  rcases h with ⟨i, _, hi⟩
-  split at hi
-  · rename_i x hget
-    have hx : x ∈ L.Checker.checkerProgI := List.mem_of_getElem? hget
-    exact checkerProgI_romSlices_ok x hx d hi
-  · cases hi
+  simp only [romSliceOkFast, ← allowedRomsLit_eq, List.elem_eq_mem, decide_eq_true_eq] at h
+  exact romSliceOkB_of_isPrefixOf L.Checker.checkerTab d
+    (List.all_eq_true.mp allowedRomsLit_romOk_b d h)
 
 private theorem bsrcRomsOk_sound {romOk : List UInt8 → Bool} : ∀ {b : L.BSrc},
     bsrcRomsOk romOk b = true → ∀ d ∈ L.BSrc.roms b, romOk d = true
@@ -584,16 +379,11 @@ theorem checkerProgMini_progArgsOkB :
 
 theorem checkerProgIMini_progArgsOkB :
     progArgsOkB checkerProgIMini = true := by
-  have hwf := L.Checker.checkerProgI_wf
-  rw [L.Compiler.Prog.wf_eq] at hwf
-  simp only [L.Compiler.Prog.wfSpec, Bool.and_eq_true, List.all_eq_true] at hwf
-  have hall := hwf.1.1
+  have htree := (L.progTree_spec L.Checker.checkerProgI_wf.tree_eq).2
   simp only [checkerProgIMini, progArgsOkB, List.all_eq_true]
   intro x hx
-  have hfx := hall x hx
-  rw [L.Compiler.FunDecl.wf_eq] at hfx
-  simp only [L.Compiler.FunDecl.wfSpec, Bool.and_eq_true] at hfx
-  exact stmt_wf_imp_stmtArgsOkB (fun y hy => (checkerProgI_ret_all y hy).1) hfx.1.2 (checkerProgI_ret_all x hx).2
+  exact stmtArgsOkNTree_sound htree (fun y hy => (checkerProgI_argsAndRoms_all y hy).1)
+    (stmtArgsAndRomsOk_sound (checkerProgI_argsAndRoms_all x hx).2).1
 
 /-- Every ROM slice used anywhere in `checkerProgMini` or `checkerProgIMini` satisfies
     `checkerTabMini.romSliceOkB d = true`. -/
@@ -602,10 +392,13 @@ theorem checkerTabMini_romSlices_ok :
       checkerTabMini.romSliceOkB d = true) ∧
     (∀ x ∈ L.Checker.checkerProgI, ∀ d ∈ L.Stmt.roms x.2.body,
       checkerTabMini.romSliceOkB d = true) := by
-  refine ⟨fun x hx d hd => ?_, checkerProgI_romSlices_ok⟩
-  have h1 := (stmtArgsAndRomsOk_sound (checkerProg_argsAndRoms_all x hx).2).2 d hd
-  rw [allowedRomsLit_eq] at h1
-  exact romSliceOkFast_sound h1
+  refine ⟨fun x hx d hd => ?_, fun x hx d hd => ?_⟩
+  · have h1 := (stmtArgsAndRomsOk_sound (checkerProg_argsAndRoms_all x hx).2).2 d hd
+    rw [allowedRomsLit_eq] at h1
+    exact romSliceOkFast_sound h1
+  · have h1 := (stmtArgsAndRomsOk_sound (checkerProgI_argsAndRoms_all x hx).2).2 d hd
+    rw [allowedRomsLit_eq] at h1
+    exact romSliceOkFast_sound h1
 
 /-- info: 'ConAgua.RISCV.Bridge.checkerProgMini_fnNames_nodup' depends on axioms: [propext, Classical.choice, Quot.sound] -/
 #guard_msgs in #print axioms checkerProgMini_fnNames_nodup
