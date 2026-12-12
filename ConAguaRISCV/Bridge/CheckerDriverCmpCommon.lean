@@ -28,11 +28,11 @@ theorem checkerCmp_exhausted_lbl (img : LinkedCmpImage) :
 
 theorem checkerCmp_drvDone_lbl (img : LinkedCmpImage) :
     lookupLabel (linkedCmpEnv img).labels drvDoneLabel =
-      some (img.lkm.totalSize (drvPreDone checkerTabMini)) := by
+      some (img.lkm.totalSize img.pfx) := by
   have h := linkedCmpChipAsm_linkSpec_decomp img
   have hsp : drvDoneStub = [Asm.lbl drvDoneLabel] ++
       [Asm.addi AbiReg.a1 AbiReg.zero 0#12, Asm.j retRestoreLabel] := rfl
-  have hlinkD : img.lkm.linkSpec (drvPreDone checkerTabMini ++ [Asm.lbl drvDoneLabel] ++
+  have hlinkD : img.lkm.linkSpec (img.pfx ++ [Asm.lbl drvDoneLabel] ++
       ([Asm.addi AbiReg.a1 AbiReg.zero 0#12, Asm.j retRestoreLabel] ++
        drvExhaustedStub ++ drvErrPrefix ++ drvAbortPrefix ++
        drvRetRestoreStub checkerTabMini ++ drvInitSubAsm checkerTabMini ++
@@ -251,7 +251,7 @@ theorem cmp_prefix_sim (img : LinkedCmpImage)
     (ha1Out : finalSt.getReg AbiReg.a1 ≠ 1#64) :
     let LA4 := checkerLayoutA chalBase pinsBase regionBase chalBytes.size pins.size
       hChal64 hPins64 hRegAlign hReg64 hDisjChalPins hDisjChalReg hDisjPinsReg
-    let preCall4 := checkerDriverAsm checkerTabMini ++ cmpDrvPfx ++ drvNeedLi checkerTabMini ++
+    let preCall4 := checkerDrvWithPfx img.pfx checkerTabMini ++ cmpDrvPfx ++ drvNeedLi checkerTabMini ++
       cmpDrvBootCheck checkerTabMini ++ [Asm.call drvInitLabel] ++ cmpDrvMode4Setup checkerTabMini
     chalBytes.size < 2 ^ 63 ∧ pins.size < 2 ^ 63 ∧ solBytes.size < 2 ^ 63 ∧
     ∃ k st,
@@ -283,16 +283,16 @@ theorem cmp_prefix_sim (img : LinkedCmpImage)
     dsimp only [cmpDrvPreDone] at h
     change img.lkm.linkSpec _ = .ok (img.code, img.labels)
     simpa only [preCall4, tail4, List.append_assoc] using h
-  have hpc0' : initSt.pc = BitVec.ofNat 64 (4 * img.lkm.totalSize (checkerDriverAsm checkerTabMini)) := by
+  have hpc0' : initSt.pc = BitVec.ofNat 64 (4 * img.lkm.totalSize (checkerDrvWithPfx img.pfx checkerTabMini)) := by
     simpa only [LinkedCmpImage.cmpEntryPc, LinkedCmpImage.cmpEntryWord] using hpc0
-  have hlBoot : img.lkm.linkSpec (checkerDriverAsm checkerTabMini ++ cmpDrvPfx ++
+  have hlBoot : img.lkm.linkSpec (checkerDrvWithPfx img.pfx checkerTabMini ++ cmpDrvPfx ++
       drvNeedLi checkerTabMini ++ cmpDrvBootCheck checkerTabMini ++
       ([Asm.call drvInitLabel] ++ cmpDrvMode4Setup checkerTabMini ++ tail4)) =
       .ok ((linkedCmpEnv img).code, (linkedCmpEnv img).labels) := by
     simpa only [preCall4, List.append_assoc] using hlinkFull
   obtain ⟨k0, s0, hrun0, hpc0_s, hs0_s3, hs0_s4, hs0_gp, hs0_a0, hs0_a1, hs0_a2, hs0_a3, hs0_a4,
       hs0_saved, hs0_m, _, ha1Lt63, ha3Lt63, ha7Lt63⟩ :=
-    linkedCmpDrvBootCheck_sim img (checkerDriverAsm checkerTabMini) _ hlBoot initSt hpc0'
+    linkedCmpDrvBootCheck_sim img (checkerDrvWithPfx img.pfx checkerTabMini) _ hlBoot initSt hpc0'
       (by rw [ha4]; exact hRegAlign) (by rw [ha4]; omega) hRetOut hrun hret ha1Out
   have hchal63 : chalBytes.size < 2 ^ 63 := by
     rw [ha1, BitVec.toNat_ofNat, Nat.mod_eq_of_lt hchal64] at ha1Lt63; exact ha1Lt63
@@ -300,7 +300,7 @@ theorem cmp_prefix_sim (img : LinkedCmpImage)
     rw [ha3, BitVec.toNat_ofNat, Nat.mod_eq_of_lt hpins64] at ha3Lt63; exact ha3Lt63
   have hsol63 : solBytes.size < 2 ^ 63 := by
     rw [ha7, BitVec.toNat_ofNat, Nat.mod_eq_of_lt hsol64] at ha7Lt63; exact ha7Lt63
-  let pBoot := checkerDriverAsm checkerTabMini ++ cmpDrvPfx ++ drvNeedLi checkerTabMini ++ cmpDrvBootCheck checkerTabMini
+  let pBoot := checkerDrvWithPfx img.pfx checkerTabMini ++ cmpDrvPfx ++ drvNeedLi checkerTabMini ++ cmpDrvBootCheck checkerTabMini
   have hpc0'' : s0.pc = BitVec.ofNat 64 (4 * img.lkm.totalSize pBoot) := by
     simpa only [pBoot, List.append_assoc] using hpc0_s
   have hlCallInit : img.lkm.linkSpec (pBoot ++ [Asm.call drvInitLabel] ++
@@ -312,23 +312,23 @@ theorem cmp_prefix_sim (img : LinkedCmpImage)
     simpa only [Asm.call, img.lkm.totalSize_singleton] using hpcCallInit_64
   obtain ⟨tgtInit, kCallInit, sCallInit, _, hlkpInit, hrunCallInit, hpcCallInit, hregsCallInit, hmCallInit⟩ :=
     step_item_call_lm img.lkm (linkedCmpEnv img).hrom pBoot _ drvInitLabel hlCallInit hltCallInit_64 s0 hpc0''
-  have htgtInit : tgtInit = img.lkm.totalSize (drvInitPre checkerTabMini) :=
+  have htgtInit : tgtInit = img.lkm.totalSize (drvInitPreWithPfx img.pfx checkerTabMini) :=
     Option.some.inj (hlkpInit.symm.trans (linkedCmp_drvInit_lbl img))
-  have hpcInit : sCallInit.pc = BitVec.ofNat 64 (4 * img.lkm.totalSize (drvInitPre checkerTabMini)) := by
+  have hpcInit : sCallInit.pc = BitVec.ofNat 64 (4 * img.lkm.totalSize (drvInitPreWithPfx img.pfx checkerTabMini)) := by
     rw [hpcCallInit, htgtInit]
   have hCallInitRa : sCallInit.getReg AbiReg.ra =
       BitVec.ofNat 64 (4 * (img.lkm.totalSize pBoot + img.lkm.itemSize (.call drvInitLabel))) :=
     (hregsCallInit.getReg_eq (by decide)).symm.trans (getReg_setReg_eq s0 AbiReg.ra _ (by decide))
   have hCallInitReg : ∀ q, q ≠ AbiReg.t6 → q ≠ AbiReg.s1 → q ≠ AbiReg.ra → sCallInit.getReg q = s0.getReg q :=
     fun q hqt6 hqs1 hqra => (hregsCallInit.getReg_eq ⟨hqt6, hqs1⟩).symm.trans (getReg_setReg_ne s0 AbiReg.ra q _ hqra)
-  have hlInit : img.lkm.linkSpec (drvInitPre checkerTabMini ++ drvInitSubAsm checkerTabMini ++
+  have hlInit : img.lkm.linkSpec (drvInitPreWithPfx img.pfx checkerTabMini ++ drvInitSubAsm checkerTabMini ++
       (checkerCmpDriverAsm checkerTabMini ++ linkedCmpFnsAsm img)) =
       .ok ((linkedCmpEnv img).code, (linkedCmpEnv img).labels) := by
-    simpa only [drvInitPre, List.append_assoc] using linkedCmpChipAsm_linkSpec_decomp img
+    simpa only [drvInitPreWithPfx, List.append_assoc] using linkedCmpChipAsm_linkSpec_decomp img
   obtain ⟨kInit, sInit, m1, m2, m3, m4, m5, hrunInit, hpcInitRet, hothInit,
       hout1, hHdrTop1, hHdrLim1, hout2, hBase2, hout3, hLen3, hout4, hout5, hRom5, hout6, hZero6⟩ :=
     drvInitSub_sim_gen (linkedCmpEnv img) regionBase chalBase pinsBase hRegAlign hReg64
-      (drvInitPre checkerTabMini) (checkerCmpDriverAsm checkerTabMini ++ linkedCmpFnsAsm img) hlInit
+      (drvInitPreWithPfx img.pfx checkerTabMini) (checkerCmpDriverAsm checkerTabMini ++ linkedCmpFnsAsm img) hlInit
       sCallInit hpcInit
       ((hCallInitReg _ (by decide) (by decide) (by decide)).trans (hs0_gp.trans ha4))
       ((hCallInitReg _ (by decide) (by decide) (by decide)).trans (hs0_a0.trans ha0))

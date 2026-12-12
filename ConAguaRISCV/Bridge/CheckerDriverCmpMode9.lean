@@ -610,21 +610,21 @@ theorem run_check_mode89_agree_ok
       refine ⟨mN', ?_, hAg'⟩
       rw [hLN']; rfl
 
-def cmpPreCall4 : List AsmItem :=
-  checkerDriverAsm checkerTabMini ++ cmpDrvPfx ++ drvNeedLi checkerTabMini ++
+def cmpPreCall4 (img : LinkedCmpImage) : List AsmItem :=
+  checkerDrvWithPfx img.pfx checkerTabMini ++ cmpDrvPfx ++ drvNeedLi checkerTabMini ++
   cmpDrvBootCheck checkerTabMini ++ [Asm.call drvInitLabel] ++ cmpDrvMode4Setup checkerTabMini
 
-def cmpPreCall5 : List AsmItem :=
-  cmpPreCall4 ++ [Asm.call (fnLabel "check")] ++ cmpDrvMode4Post ++ cmpDrvMode5Setup checkerTabMini
+def cmpPreCall5 (img : LinkedCmpImage) : List AsmItem :=
+  cmpPreCall4 img ++ [Asm.call (fnLabel "check")] ++ cmpDrvMode4Post ++ cmpDrvMode5Setup checkerTabMini
 
-def cmpPreCall6 : List AsmItem :=
-  cmpPreCall5 ++ [Asm.call (fnLabel "check")] ++ cmpDrvMode5Post ++ cmpDrvMode6Setup checkerTabMini
+def cmpPreCall6 (img : LinkedCmpImage) : List AsmItem :=
+  cmpPreCall5 img ++ [Asm.call (fnLabel "check")] ++ cmpDrvMode5Post ++ cmpDrvMode6Setup checkerTabMini
 
-def cmpPreCall8 : List AsmItem :=
-  cmpPreCall6 ++ [Asm.call (fnLabel "check")] ++ cmpDrvMode6Post ++ cmpDrvMode8Setup checkerTabMini
+def cmpPreCall8 (img : LinkedCmpImage) : List AsmItem :=
+  cmpPreCall6 img ++ [Asm.call (fnLabel "check")] ++ cmpDrvMode6Post ++ cmpDrvMode8Setup checkerTabMini
 
-def cmpPreCall9 : List AsmItem :=
-  cmpPreCall8 ++ [Asm.call (fnLabel "check")] ++ cmpDrvMode8Post ++ cmpDrvMode9Setup checkerTabMini
+def cmpPreCall9 (img : LinkedCmpImage) : List AsmItem :=
+  cmpPreCall8 img ++ [Asm.call (fnLabel "check")] ++ cmpDrvMode8Post ++ cmpDrvMode9Setup checkerTabMini
 
 def cmpTail9 (img : LinkedCmpImage) : List AsmItem :=
   [Asm.j drvDoneLabel] ++ linkedCmpFnsAsm img

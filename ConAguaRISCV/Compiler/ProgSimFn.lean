@@ -666,13 +666,13 @@ private theorem compileFn_prologueR_sim {lkm : LinkModel} (env : CodeEnvGen lkm)
     (f : FnName) (fd : FunDecl) (fl : FrameLayout) (hfl : FrameLayoutOk fl)
     (hargsValid : regAllocArgsValid fl.isLeaf fd.nparams fl.alloc = true)
     (hgraphValid : regAllocGraphValid fl.isLeaf fl.nlocals fl.alloc fd = true)
-    (hfbLe : 8 * fl.frameSlots ≤ fnFrameBytes fd) (hnpLeNl : fd.nparams ≤ fl.nlocals)
+    (hnpLeNl : fd.nparams ≤ fl.nlocals)
     (preFn tailCode : List AsmItem)
     (hlinkPro : lkm.linkSpec (preFn ++ fnPrologueAsmR f fd fl ++ tailCode) = .ok (env.code, env.labels))
     (vs : List _root_.L.Word) (m : _root_.L.Mem)
     (callerSp callerRa argsPtr : BitVec 64)
     (hvslen : vs.length = fd.nparams)
-    (hlim : L.stackLimit.toNat + fnFrameBytes fd ≤ callerSp.toNat)
+    (hlim : L.stackLimit.toNat + 8 * fl.frameSlots ≤ callerSp.toNat)
     (hctop : callerSp.toNat ≤ L.stackTop.toNat)
     (hcal : isAligned callerSp 8 = true) (hargAl : isAligned argsPtr 8 = true)
     (hargsGe : ∀ j, j < vs.length → ∀ k, k < 8 →
@@ -1203,10 +1203,149 @@ private def CodeEnvGen.withLinkModel {lkm : LinkModel} (env : CodeEnvGen lkm) (l
     exhaustedTarget := env.exhaustedTarget
     hexhaustedLbl := env.hexhaustedLbl }
 
+private theorem compileFn_framePush_noErr_bounds {lkm : LinkModel} (env : CodeEnvGen lkm) (L : ProgLayout env.tab)
+    (f : FnName) (fd : FunDecl) (fl : FrameLayout)
+    (preFn tailCode : List AsmItem)
+    (hlinkPro : lkm.linkSpec (preFn ++ fnPrologueAsmR f fd fl ++ tailCode) = .ok (env.code, env.labels))
+    (callerSp : BitVec 64)
+    (hlo : L.stackLimit.toNat ≤ callerSp.toNat) (hfb64 : 8 * fl.frameSlots < 2 ^ 64)
+    (entryPc : Nat) (st : State)
+    (hnoErr : NoErrWithMask env L st)
+    (hEntryLbl : lookupLabel env.labels (fnLabel f) = some entryPc)
+    (hpc : st.pc = BitVec.ofNat 64 (4 * entryPc))
+    (hgp : st.getReg AbiReg.gp = L.T) (hsp : st.getReg AbiReg.sp = callerSp)
+    (hhdr : TabHeaderOk L st.mem) :
+    L.stackLimit.toNat + 8 * fl.frameSlots ≤ callerSp.toNat := by
+  by_cases h0 : fl.frameSlots = 0
+  · rw [h0, Nat.mul_zero, Nat.add_zero]; exact hlo
+  · have hfbNe : (fl.frameBytes == 0) = false := by
+      simp only [FrameLayout.frameBytes, beq_eq_false_iff_ne]; omega
+    let pfx := fnLabel f
+    let cLiF := li AbiReg.t2 (BitVec.ofInt 64 fl.frameBytes)
+    let cRa := if fl.isLeaf then [] else [Asm.sd AbiReg.sp AbiReg.ra 0#12]
+    let cSave := saveCalleeRegs fl
+    let framePush : List AsmItem :=
+      cLiF ++ [Asm.bltu AbiReg.sp AbiReg.t2 errLabel,
+        Asm.sub AbiReg.sp AbiReg.sp AbiReg.t2,
+        Asm.ld AbiReg.t2 AbiReg.gp 8#12,
+        Asm.bltu AbiReg.sp AbiReg.t2 errLabel] ++ cRa ++ cSave
+    let cCopy := copyParamsR fl fd.nparams
+    let cZero := zeroLocalsR fl fd
+    let cT5 : List AsmItem := if fl.useT5Gp then [Asm.addi AbiReg.t5 AbiReg.gp 2047#12] else []
+    have hcfDecomp : fnPrologueAsmR f fd fl = [Asm.lbl pfx] ++ framePush ++ cCopy ++ cZero ++ cT5 := by
+      dsimp only [fnPrologueAsmR, framePush, cLiF, cRa, cSave, cCopy, cZero, cT5, pfx]
+      simp [hfbNe, List.append_assoc]
+    rw [hcfDecomp] at hlinkPro
+    have hEntryLbl' : lookupLabel env.labels pfx = some (lkm.totalSize preFn) :=
+      linkResolved_lbl_lm lkm preFn pfx _ (by simpa [List.append_assoc] using hlinkPro)
+    rw [hEntryLbl'] at hEntryLbl
+    have hEntryEq : entryPc = lkm.totalSize preFn := Option.some.inj hEntryLbl.symm
+    let pre1 := preFn ++ [Asm.lbl pfx]
+    have hpc0 : st.pc = BitVec.ofNat 64 (4 * lkm.totalSize pre1) := by
+      rw [hpc, hEntryEq]; dsimp only [pre1]
+      simp only [lkm.totalSize_append, show lkm.totalSize [Asm.lbl pfx] = 0 from by simp only [Asm.lbl, lkm.totalSize_label], Nat.add_zero]
+    have hlink1 : lkm.linkSpec (pre1 ++ cLiF ++ ([Asm.bltu AbiReg.sp AbiReg.t2 errLabel,
+        Asm.sub AbiReg.sp AbiReg.sp AbiReg.t2, Asm.ld AbiReg.t2 AbiReg.gp 8#12,
+        Asm.bltu AbiReg.sp AbiReg.t2 errLabel] ++ cRa ++ cSave ++ cCopy ++ cZero ++ cT5 ++ tailCode)) =
+        .ok (env.code, env.labels) := by simpa [pre1, framePush, List.append_assoc] using hlinkPro
+    obtain ⟨st1, hrun1, hoth1, ht2_1, hmem1, hpc1⟩ :=
+      li_correct_lm lkm env.hrom pre1 _ AbiReg.t2 (by decide) (BitVec.ofInt 64 fl.frameBytes) hlink1
+        (linkResolved_sub_pc64 env pre1 cLiF _ hlink1) st hpc0
+    let pre2 := pre1 ++ cLiF
+    have hlink2 : lkm.linkSpec (pre2 ++ [Asm.bltu AbiReg.sp AbiReg.t2 errLabel] ++
+        ([Asm.sub AbiReg.sp AbiReg.sp AbiReg.t2, Asm.ld AbiReg.t2 AbiReg.gp 8#12,
+          Asm.bltu AbiReg.sp AbiReg.t2 errLabel] ++ cRa ++ cSave ++ cCopy ++ cZero ++ cT5 ++ tailCode)) =
+        .ok (env.code, env.labels) := by simpa [pre2, List.append_assoc] using hlink1
+    have hbr1 := run_br_step env pre2 _ .bltu AbiReg.sp AbiReg.t2 errLabel env.errTarget env.herrLbl (by decide) hlink2 st1
+      (by simpa [pre2, lkm.totalSize_append] using hpc1)
+    have hsp1 : st1.getReg AbiReg.sp = callerSp := (hoth1 _ (by decide)).trans hsp
+    have hgp1 : st1.getReg AbiReg.gp = L.T := (hoth1 _ (by decide)).trans hgp
+    have ht2Val1 : st1.getReg AbiReg.t2 = BitVec.ofNat 64 (8 * fl.frameSlots) := by
+      rw [ht2_1]; exact frameBytesR_toNat_eq fl
+    obtain ⟨kBr1, st2, _, hrun2, hpc2Br, hoth2Br, _, hmem2Br⟩ := hbr1
+    have hgp2 : st2.getReg AbiReg.gp = L.T := (hoth2Br _ (by decide)).trans hgp1
+    have hmem02 : st2.mem = st.mem := hmem2Br.trans hmem1
+    have hframeLeSp : 8 * fl.frameSlots ≤ callerSp.toNat := by
+      by_cases hle : 8 * fl.frameSlots ≤ callerSp.toNat
+      · exact hle
+      · exfalso
+        have hcondT : evalBranch .bltu (st1.getReg AbiReg.sp) (st1.getReg AbiReg.t2) = true := by
+          rw [hsp1, ht2Val1]
+          simp only [evalBranch, BitVec.ult, BitVec.toNat_ofNat, Nat.mod_eq_of_lt hfb64, decide_eq_true_eq]
+          omega
+        rw [hcondT] at hpc2Br; simp only [↓reduceIte] at hpc2Br
+        exact absurd hpc2Br (hnoErr _ st2 (run_trans hrun1 hrun2) hgp2
+          (by rw [hmem02]; exact ProgMemOutside.refl _ _))
+    have hcond1 : evalBranch .bltu (st1.getReg AbiReg.sp) (st1.getReg AbiReg.t2) = false := by
+      rw [hsp1, ht2Val1]
+      simp only [evalBranch, BitVec.ult, BitVec.toNat_ofNat, Nat.mod_eq_of_lt hfb64,
+        decide_eq_false_iff_not, Nat.not_lt]; exact hframeLeSp
+    let sp' := callerSp - BitVec.ofNat 64 (8 * fl.frameSlots)
+    have hsp'ToNat : sp'.toNat = callerSp.toNat - 8 * fl.frameSlots :=
+      bitvec_sub_mul8_toNat callerSp fl.frameSlots hframeLeSp
+    let pre3 := pre2 ++ [Asm.bltu AbiReg.sp AbiReg.t2 errLabel]
+    have hpc2' : st2.pc = BitVec.ofNat 64 (4 * lkm.totalSize pre3) := by
+      rw [hpc2Br, hcond1]; simp only [Bool.false_eq_true, ↓reduceIte]
+      exact congrArg (fun n => BitVec.ofNat 64 (4 * n)) (lkm.totalSize_append pre2 _).symm
+    have hlink3 : lkm.linkSpec (pre3 ++ [Asm.sub AbiReg.sp AbiReg.sp AbiReg.t2] ++
+        ([Asm.ld AbiReg.t2 AbiReg.gp 8#12, Asm.bltu AbiReg.sp AbiReg.t2 errLabel] ++ cRa ++ cSave ++ cCopy ++ cZero ++ cT5 ++ tailCode)) =
+        .ok (env.code, env.labels) := by simpa [pre3, List.append_assoc] using hlink2
+    obtain ⟨hrun3, hpc3, hsp3, hoth3, hmem3⟩ :=
+      run_alu_rd_step env pre3 _ .sub AbiReg.sp AbiReg.sp AbiReg.t2 (by decide) hlink3 st2 hpc2'
+    let st3 := stepReg st2 AbiReg.sp (evalAlu .sub (st2.getReg AbiReg.sp) (st2.getReg AbiReg.t2))
+      (BitVec.ofNat 64 (4 * (lkm.totalSize pre3 + 1)))
+    have hspVal3 : st3.getReg AbiReg.sp = sp' := by
+      rw [hsp3]; change st2.getReg AbiReg.sp - st2.getReg AbiReg.t2 = sp'
+      rw [hoth2Br _ (by decide), hoth2Br _ (by decide), hsp1, ht2Val1]
+    let pre4 := pre3 ++ [Asm.sub AbiReg.sp AbiReg.sp AbiReg.t2]
+    have hpc3' : st3.pc = BitVec.ofNat 64 (4 * lkm.totalSize pre4) := by
+      rw [hpc3]; dsimp only [pre4]; simp only [lkm.totalSize_append, Asm.sub, lkm.totalSize_instr]
+    have hlink4 : lkm.linkSpec (pre4 ++ [Asm.raw (.load .ld AbiReg.t2 AbiReg.gp 8#12)] ++
+        ([Asm.bltu AbiReg.sp AbiReg.t2 errLabel] ++ cRa ++ cSave ++ cCopy ++ cZero ++ cT5 ++ tailCode)) =
+        .ok (env.code, env.labels) := by simpa [pre4, Asm.raw, Asm.ld, List.append_assoc] using hlink3
+    have hpc4_64 : 4 * (lkm.totalSize pre4 + 1) < 2 ^ 64 := by
+      have h := linkResolved_sub_pc64 env pre4 [Asm.raw (.load .ld AbiReg.t2 AbiReg.gp 8#12)] _ hlink4
+      rw [show lkm.totalSize [Asm.raw (.load .ld AbiReg.t2 AbiReg.gp 8#12)] = 1 from by simp only [Asm.raw, lkm.totalSize_instr]] at h; exact h
+    have hgp3 : st3.getReg AbiReg.gp = L.T := (hoth3 _ (by decide)).trans hgp2
+    have halT8 : isAligned (st3.getReg AbiReg.gp + sextImm12 8#12) 8 = true := by
+      rw [hgp3, show sextImm12 8#12 = 8#64 from rfl, show (8#64 : BitVec 64) = BitVec.ofNat 64 (8 * 1) from rfl]
+      exact isAligned8_add_mul8 L.T L.hTAlign 1
+    obtain ⟨hrun4, hpc4, ht2_4, hoth4, hmem4⟩ :=
+      step_ld_off env pre4 _ AbiReg.t2 AbiReg.gp 8#12 (by decide) hlink4 hpc4_64 st3 hpc3' halT8
+    let st4 := stepReg st3 AbiReg.t2 (readWord64 st3.mem (st3.getReg AbiReg.gp + sextImm12 8#12)) (st3.pc + 4#64)
+    have hmem3Eq : st3.mem = st.mem := hmem3.trans hmem02
+    have hgp4 : st4.getReg AbiReg.gp = L.T := (hoth4 _ (by decide)).trans hgp3
+    have ht2Val4 : st4.getReg AbiReg.t2 = L.stackLimit := by
+      change st4.getReg AbiReg.t2 = L.stackLimit; rw [ht2_4, hgp3, show sextImm12 8#12 = 8#64 from rfl, hmem3Eq, hhdr.2]
+    let pre5 := pre4 ++ [Asm.ld AbiReg.t2 AbiReg.gp 8#12]
+    have hpc4' : st4.pc = BitVec.ofNat 64 (4 * lkm.totalSize pre5) := by
+      rw [hpc4]; dsimp only [pre5]; simp only [lkm.totalSize_append, Asm.ld, lkm.totalSize_instr]
+    have hlink5 : lkm.linkSpec (pre5 ++ [Asm.bltu AbiReg.sp AbiReg.t2 errLabel] ++
+        (cRa ++ cSave ++ cCopy ++ cZero ++ cT5 ++ tailCode)) = .ok (env.code, env.labels) := by
+      simpa [pre5, Asm.raw, Asm.ld, List.append_assoc] using hlink4
+    have hbr2 := run_br_step env pre5 _ .bltu AbiReg.sp AbiReg.t2 errLabel env.errTarget env.herrLbl (by decide) hlink5 st4 hpc4'
+    have hsp4 : st4.getReg AbiReg.sp = sp' := (hoth4 _ (by decide)).trans hspVal3
+    obtain ⟨kBr2, st5, _, hrun5, hpc5Br, hoth5Br, _, hmem5Br⟩ := hbr2
+    have hgp5 : st5.getReg AbiReg.gp = L.T := (hoth5Br _ (by decide)).trans hgp4
+    have hmem05 : st5.mem = st.mem := hmem5Br.trans (hmem4.trans hmem3Eq)
+    have hrun05 : RV64.run env.rom (lkm.totalSize cLiF + kBr1 + 1 + 1 + kBr2) st = .cont st5 :=
+      run_trans (run_trans (run_trans (run_trans hrun1 hrun2) hrun3) hrun4) hrun5
+    have hlimSp' : L.stackLimit.toNat ≤ sp'.toNat := by
+      by_cases hle : L.stackLimit.toNat ≤ sp'.toNat
+      · exact hle
+      · exfalso
+        have hcondT : evalBranch .bltu (st4.getReg AbiReg.sp) (st4.getReg AbiReg.t2) = true := by
+          rw [hsp4, ht2Val4]; simp only [evalBranch, BitVec.ult, decide_eq_true_eq]; omega
+        rw [hcondT] at hpc5Br; simp only [↓reduceIte] at hpc5Br
+        exact absurd hpc5Br (hnoErr _ st5 hrun05 hgp5
+          (by rw [hmem05]; exact ProgMemOutside.refl _ _))
+    omega
+
 private theorem compileFn_core_sim {lkm lkm' : LinkModel} (env : CodeEnvGen lkm) (L : ProgLayout env.tab) (p : _root_.L.Prog)
+    (useNoErr : Bool)
     (hpOk : progOkB env.tab p = true) (hpArgs : progArgsOkB p = true)
     (hFns : ∀ {g : FnName} {gd : FunDecl}, p.lookup g = some gd → ∃ entryPc, lookupLabel env.labels (fnLabel g) = some entryPc)
-    (b : Nat) (hcall : ∀ b', b' < b → FnCallSimGenCallee env L p b')
+    (b : Nat) (hcall : ∀ b', b' < b → FnCallSimGenCalleeMode env L p useNoErr b')
     (f : FnName) (fd : FunDecl) (fl : FrameLayout)
     (hfl : FrameLayoutOk fl) (hargsValid : regAllocArgsValid fl.isLeaf fd.nparams fl.alloc = true)
     (hgraphValid : regAllocGraphValid fl.isLeaf fl.nlocals fl.alloc fd = true)
@@ -1233,7 +1372,6 @@ private theorem compileFn_core_sim {lkm lkm' : LinkModel} (env : CodeEnvGen lkm)
     (vs : List _root_.L.Word) (m : _root_.L.Mem)
     (callerSp callerRa argsPtr : BitVec 64) (retPc : Nat)
     (hvslen : vs.length = fd.nparams) (hb64 : b < 2 ^ 64)
-    (hlim : L.stackLimit.toNat + fnFrameBytes fd + stackNeedB p b fd.body { mem := m, loc := Locals.init vs } ≤ callerSp.toNat)
     (hctop : callerSp.toNat ≤ L.stackTop.toNat)
     (hcal : isAligned callerSp 8 = true) (hargAl : isAligned argsPtr 8 = true)
     (hraAl : callerRa &&& ~~~1#64 = BitVec.ofNat 64 (4 * retPc))
@@ -1241,6 +1379,7 @@ private theorem compileFn_core_sim {lkm lkm' : LinkModel} (env : CodeEnvGen lkm)
       callerSp.toNat ≤ (argsPtr + BitVec.ofNat 64 (8 * (j - maxRes)) + BitVec.ofNat 64 k).toNat ∨
       ¬L.stackSpan.contains (argsPtr + BitVec.ofNat 64 (8 * (j - maxRes)) + BitVec.ofNat 64 k))
     (entryPc : Nat) (st : State)
+    (hlim : CallStackOk env L p useNoErr b fd vs m callerSp st)
     (hEntryLbl : lookupLabel env.labels (fnLabel f) = some entryPc)
     (hpc : st.pc = BitVec.ofNat 64 (4 * entryPc))
     (hgp : st.getReg AbiReg.gp = L.T) (hsp : st.getReg AbiReg.sp = callerSp)
@@ -1300,15 +1439,21 @@ private theorem compileFn_core_sim {lkm lkm' : LinkModel} (env : CodeEnvGen lkm)
   have hepiLbl : lookupLabel env.labels epilogue = some (lkm.totalSize (preBodyRt ++ bodyCodeRt ++ fallCode)) :=
     linkResolved_lbl_lm lkm (preBodyRt ++ bodyCodeRt ++ fallCode) epilogue _
       (by simpa [fallCode, epiCode, pfx, epilogueZero, epilogue, List.append_assoc] using hlinkBodyRt)
-  have hcall' : ∀ b', b' < b → FnCallSimGenCallee env' L p b' := fun b' hb' => hcall b' hb'
+  have hcall' : ∀ b', b' < b → FnCallSimGenCalleeMode env' L p useNoErr b' := fun b' hb' => hcall b' hb'
   have hFnLbls : ∀ {g : FnName} {gd : FunDecl}, p.lookup g = some gd →
       ∃ pc, lookupLabel env'.labels (fnLabel g) = some pc := fun hfl' =>
     hFns hfl'
   have hnpLeNl : fd.nparams ≤ fl.nlocals := by rw [hnlEq]; exact numLocalsFn_ge_nparams fd
+  have hlimFrame : L.stackLimit.toNat + 8 * fl.frameSlots ≤ callerSp.toNat := by
+    cases hne : useNoErr <;> simp only [CallStackOk, hne, Bool.false_eq_true, ↓reduceIte] at hlim
+    · omega
+    · exact compileFn_framePush_noErr_bounds env' L f fd fl prePad (bodyCode ++ postPad) hlinkPro
+        callerSp hlim.1 (Nat.lt_of_le_of_lt hfbLe (hlim.2.2 f fd hflook)) entryPc st
+        hlim.2.1 hEntryLbl hpc hgp hsp hhdr
   obtain ⟨kPro, stCL, hrunPreBody, hpcBody, hgpCL, ht5CL, hspCL, hs0CL', hs2CL,
       hraLeafCL, hraSlotCL, hcalUnsavedCL, hcalSavedCL, hpreMaskCL, hmCL, hhdrCL, hfCL⟩ :=
-    compileFn_prologueR_sim env' L f fd fl hfl hargsValid hgraphValid hfbLe hnpLeNl prePad (bodyCode ++ postPad) hlinkPro
-      vs m callerSp callerRa argsPtr hvslen (by omega) hctop hcal hargAl hargsGe entryPc st
+    compileFn_prologueR_sim env' L f fd fl hfl hargsValid hgraphValid hnpLeNl prePad (bodyCode ++ postPad) hlinkPro
+      vs m callerSp callerRa argsPtr hvslen hlimFrame hctop hcal hargAl hargsGe entryPc st
       hEntryLbl hpc hgp hsp hra ht0 hm hhdr hargWords
   let sp' := callerSp - BitVec.ofNat 64 (8 * fl.frameSlots)
   have hframeLeSp : 8 * fl.frameSlots ≤ callerSp.toNat := by omega
@@ -1345,12 +1490,16 @@ private theorem compileFn_core_sim {lkm lkm' : LinkModel} (env : CodeEnvGen lkm)
   have htcoCL : TcoStateOk fl sp' tco stCL := ⟨hraLeafCL, hraSlotCL, hcalUnsavedCL, hcalSavedCL⟩
   have habort0' : stmtHasAbort0 fd.body = true → Abort0StubOk env' pfx := habort0
   have habortK' : ∀ k ∈ stmtColdAbortConstsRaw fd.body, AbortKStubOk env' pfx k := habortK
-  have hbody := progExecB_step_lbls env' L p hpOk hpArgs hFnLbls b fd.body hcall' fl hfl
+  have hbodyStack : StmtStackOk env' L p useNoErr b fd.body m (Locals.init vs) sp' stCL := by
+    cases hne : useNoErr <;> simp only [StmtStackOk, CallStackOk, hne, Bool.false_eq_true, ↓reduceIte] at hlim ⊢
+    · rw [hsp'ToNat]; omega
+    · exact ⟨hlimSp', hlim.2.1.of_run_mask hrunPreBody (ProgMemOutside.mono (callWriteMask_mono L hctop) hpreMaskCL), hlim.2.2⟩
+  have hbody := progExecB_step_lbls_mode env' L p useNoErr hpOk hpArgs hFnLbls b fd.body hcall' fl hfl
     (fun _ => false) (fun _ => false) tco m (Locals.init vs)
     sp' pfx 0 none epilogue (lkm.totalSize (preBodyRt ++ bodyCodeRt ++ fallCode)) canTailElide preBody postPad
     hfdOk hfdArgs hVfBody (Nat.le_of_eq hutEq.symm) hLeafFn hSafeBody hCallResBody hCopyScan habort0' habortK'
-    hb64 halSp' (by rw [hsp'ToNat]; omega) htopSp'
-    hepiLbl (fun _ h => by cases h) hTailBody hlinkBody stCL hpcBody hgpCL ht5CL hspCL hs0CL hmCL hfCL hhdrCL htcoCL
+    hb64 halSp' htopSp'
+    hepiLbl (fun _ h => by cases h) hTailBody hlinkBody stCL hbodyStack hpcBody hgpCL ht5CL hspCL hs0CL hmCL hfCL hhdrCL htcoCL
   have hpresPreTramp : PreservedTramp st stCL := ⟨hgpCL.trans hgp.symm, hs2CL⟩
   have hspEqCancel : callerSp = sp' + BitVec.ofInt 64 fl.frameBytes := by
     rw [frameBytesR_toNat_eq fl]
@@ -1494,10 +1643,11 @@ private theorem compileFn_core_sim {lkm lkm' : LinkModel} (env : CodeEnvGen lkm)
           hcalE, hs0E, hbLe, (by intro h; cases h), Nat.zero_le _, hmE, hhdr.of_callWriteMask L houtAll, hresE, houtAll⟩
 
 private theorem compileFnWith_of_body_sim {lkm : LinkModel} (env : CodeEnvGen lkm) (L : ProgLayout env.tab) (p : _root_.L.Prog)
+    (useNoErr : Bool)
     (allocOf : FnName → FunDecl → RegAlloc)
     (hpOk : progOkB env.tab p = true) (hpArgs : progArgsOkB p = true)
     (hFns : ProgFnsLinkedWithGen env allocOf p)
-    (b : Nat) (hcall : ∀ b', b' < b → FnCallSimGenCallee env L p b')
+    (b : Nat) (hcall : ∀ b', b' < b → FnCallSimGenCalleeMode env L p useNoErr b')
     (f : FnName) (fd : FunDecl) (preFn postFn : List AsmItem)
     (hflook : p.lookup f = some fd)
     (hlinkFn : lkm.linkSpec (preFn ++ compileFnWith (allocOf f fd) env.tab f fd ++ postFn) =
@@ -1505,7 +1655,6 @@ private theorem compileFnWith_of_body_sim {lkm : LinkModel} (env : CodeEnvGen lk
     (vs : List _root_.L.Word) (m : _root_.L.Mem)
     (callerSp callerRa argsPtr : BitVec 64) (retPc : Nat)
     (hvslen : vs.length = fd.nparams) (hb64 : b < 2 ^ 64)
-    (hlim : L.stackLimit.toNat + fnFrameBytes fd + stackNeedB p b fd.body { mem := m, loc := Locals.init vs } ≤ callerSp.toNat)
     (hctop : callerSp.toNat ≤ L.stackTop.toNat)
     (hcal : isAligned callerSp 8 = true) (hargAl : isAligned argsPtr 8 = true)
     (hraAl : callerRa &&& ~~~1#64 = BitVec.ofNat 64 (4 * retPc))
@@ -1513,6 +1662,7 @@ private theorem compileFnWith_of_body_sim {lkm : LinkModel} (env : CodeEnvGen lk
       callerSp.toNat ≤ (argsPtr + BitVec.ofNat 64 (8 * (j - maxRes)) + BitVec.ofNat 64 k).toNat ∨
       ¬L.stackSpan.contains (argsPtr + BitVec.ofNat 64 (8 * (j - maxRes)) + BitVec.ofNat 64 k))
     (entryPc : Nat) (st : State)
+    (hlim : CallStackOk env L p useNoErr b fd vs m callerSp st)
     (hEntryLbl : lookupLabel env.labels (fnLabel f) = some entryPc)
     (hpc : st.pc = BitVec.ofNat 64 (4 * entryPc))
     (hgp : st.getReg AbiReg.gp = L.T) (hsp : st.getReg AbiReg.sp = callerSp)
@@ -1644,7 +1794,7 @@ private theorem compileFnWith_of_body_sim {lkm : LinkModel} (env : CodeEnvGen lk
     obtain ⟨prePad, postPad, hlinkPad, hprePadSz, hszRt⟩ :=
       retargetLinkModel_totalSize_pre_eq lkm env.code env.labels errLabel errStubLbl exhaustedLabel exhSub?
         preFn (prologue ++ bodyCode) (fallCode ++ epiCode ++ postStub) hlinkCore env.hcode64 hStub1 hStub2
-    exact compileFn_core_sim (lkm' := lkm') env L p hpOk hpArgs
+    exact compileFn_core_sim (lkm' := lkm') env L p useNoErr hpOk hpArgs
       (fun hfl' => let ⟨_, _, _, hl⟩ := ProgFnsLinkedWithGen.split_fn hFns hfl'; ⟨_, hl⟩)
       b hcall f fd fl
       (fnFrameLayoutForWith_ok (allocOf f fd) env.tab fd)
@@ -1655,15 +1805,15 @@ private theorem compileFnWith_of_body_sim {lkm : LinkModel} (env : CodeEnvGen lk
       rfl rfl rfl (fnFrameLayoutForWith_no_copyScan (allocOf f fd) env.tab fd) habort0 habortK hflook
       prePad postPad preBodyRt (bodyCode.map rt) postStub hlinkPad hlinkBodyRt
       (by rw [lkm'.totalSize_append, hprePadSz, hszRt, lkm.totalSize_append]) (hszRt bodyCode)
-      vs m callerSp callerRa argsPtr retPc hvslen hb64 hlim hctop hcal hargAl hraAl hargsGe
-      entryPc st hEntryLbl hpc hgp hsp hra hs0 ht0 hm hhdr hargWords
+      vs m callerSp callerRa argsPtr retPc hvslen hb64 hctop hcal hargAl hraAl hargsGe
+      entryPc st hlim hEntryLbl hpc hgp hsp hra hs0 ht0 hm hhdr hargWords
   · have hrtF : needRetarget = false := Bool.eq_false_iff.mpr hrt
     have hlinkPad : lkm.linkSpec (preFn ++ (prologue ++ bodyCode) ++ (fallCode ++ epiCode ++ postStub)) =
         .ok (env.code, env.labels) := by
       rw [hcfDecomp, hrtF] at hlinkFn; simpa [postStub, List.append_assoc] using hlinkFn
     have hlinkBodyRt : lkm.linkSpec ((preFn ++ prologue) ++ bodyCode ++ (fallCode ++ epiCode ++ postStub)) =
         .ok (env.code, env.labels) := by simpa [List.append_assoc] using hlinkPad
-    exact compileFn_core_sim (lkm' := lkm) env L p hpOk hpArgs
+    exact compileFn_core_sim (lkm' := lkm) env L p useNoErr hpOk hpArgs
       (fun hfl' => let ⟨_, _, _, hl⟩ := ProgFnsLinkedWithGen.split_fn hFns hfl'; ⟨_, hl⟩)
       b hcall f fd fl
       (fnFrameLayoutForWith_ok (allocOf f fd) env.tab fd)
@@ -1674,23 +1824,49 @@ private theorem compileFnWith_of_body_sim {lkm : LinkModel} (env : CodeEnvGen lk
       rfl rfl rfl (fnFrameLayoutForWith_no_copyScan (allocOf f fd) env.tab fd) habort0 habortK hflook
       preFn (fallCode ++ epiCode ++ postStub) (preFn ++ prologue) bodyCode postStub
       hlinkPad hlinkBodyRt rfl rfl
-      vs m callerSp callerRa argsPtr retPc hvslen hb64 hlim hctop hcal hargAl hraAl hargsGe
-      entryPc st hEntryLbl hpc hgp hsp hra hs0 ht0 hm hhdr hargWords
+      vs m callerSp callerRa argsPtr retPc hvslen hb64 hctop hcal hargAl hraAl hargsGe
+      entryPc st hlim hEntryLbl hpc hgp hsp hra hs0 ht0 hm hhdr hargWords
 
 theorem compileFns_call_sim_callee_with {lkm : LinkModel} (env : CodeEnvGen lkm) (L : ProgLayout env.tab) (p : _root_.L.Prog)
     (allocOf : FnName → FunDecl → RegAlloc)
     (hpOk : progOkB env.tab p = true) (hpArgs : progArgsOkB p = true)
     (hFns : ProgFnsLinkedWithGen env allocOf p) :
     ∀ b : Nat, FnCallSimGenCallee env L p b := by
-  intro b
-  induction b using Nat.strongRecOn with
-  | ind b ih =>
-    intro f fd vs m callerSp callerRa argsPtr retPc hflook hvslen hb64 hlim hctop hcal hargAl
-      hraAl hargsGe entryPc st hEntryLbl hpc hgp hsp hra hs0 ht0 hm hhdr hargWords
-    obtain ⟨preFn, postFn, hlinkFn, _⟩ := ProgFnsLinkedWithGen.split_fn hFns hflook
-    exact compileFnWith_of_body_sim env L p allocOf hpOk hpArgs hFns b ih f fd preFn postFn hflook hlinkFn
-      vs m callerSp callerRa argsPtr retPc hvslen hb64 hlim hctop hcal hargAl hraAl hargsGe
-      entryPc st hEntryLbl hpc hgp hsp hra hs0 ht0 hm hhdr hargWords
+  have hmode : ∀ b : Nat, FnCallSimGenCalleeMode env L p false b := by
+    intro b
+    induction b using Nat.strongRecOn with
+    | ind b ih =>
+      intro f fd vs m callerSp callerRa argsPtr retPc hflook hvslen hb64 hctop hcal hargAl
+        hraAl hargsGe entryPc st hlim hEntryLbl hpc hgp hsp hra hs0 ht0 hm hhdr hargWords
+      obtain ⟨preFn, postFn, hlinkFn, _⟩ := ProgFnsLinkedWithGen.split_fn hFns hflook
+      exact compileFnWith_of_body_sim env L p false allocOf hpOk hpArgs hFns b ih f fd preFn postFn hflook hlinkFn
+        vs m callerSp callerRa argsPtr retPc hvslen hb64 hctop hcal hargAl hraAl hargsGe
+        entryPc st hlim hEntryLbl hpc hgp hsp hra hs0 ht0 hm hhdr hargWords
+  intro b f fd vs m callerSp callerRa argsPtr retPc hflook hvslen hb64 hlim hctop hcal hargAl
+    hraAl hargsGe entryPc st hEntryLbl hpc hgp hsp hra hs0 ht0 hm hhdr hargWords
+  exact hmode b f fd vs m callerSp callerRa argsPtr retPc hflook hvslen hb64 hctop hcal hargAl
+    hraAl hargsGe entryPc st hlim hEntryLbl hpc hgp hsp hra hs0 ht0 hm hhdr hargWords
+
+/-- Unconditional callee-preserving call simulation using `NoErrWithMask` instead of `stackNeedB`. -/
+theorem compileFns_call_sim_callee_with_noErr {lkm : LinkModel} (env : CodeEnvGen lkm) (L : ProgLayout env.tab) (p : _root_.L.Prog)
+    (allocOf : FnName → FunDecl → RegAlloc)
+    (hpOk : progOkB env.tab p = true) (hpArgs : progArgsOkB p = true)
+    (hFns : ProgFnsLinkedWithGen env allocOf p) :
+    ∀ b : Nat, FnCallSimGenCalleeNoErr env L p b := by
+  have hmode : ∀ b : Nat, FnCallSimGenCalleeMode env L p true b := by
+    intro b
+    induction b using Nat.strongRecOn with
+    | ind b ih =>
+      intro f fd vs m callerSp callerRa argsPtr retPc hflook hvslen hb64 hctop hcal hargAl
+        hraAl hargsGe entryPc st hlim hEntryLbl hpc hgp hsp hra hs0 ht0 hm hhdr hargWords
+      obtain ⟨preFn, postFn, hlinkFn, _⟩ := ProgFnsLinkedWithGen.split_fn hFns hflook
+      exact compileFnWith_of_body_sim env L p true allocOf hpOk hpArgs hFns b ih f fd preFn postFn hflook hlinkFn
+        vs m callerSp callerRa argsPtr retPc hvslen hb64 hctop hcal hargAl hraAl hargsGe
+        entryPc st hlim hEntryLbl hpc hgp hsp hra hs0 ht0 hm hhdr hargWords
+  intro b f fd vs m callerSp callerRa argsPtr retPc hflook hvslen hb64 hlo hctop hcal hargAl
+    hraAl hargsGe entryPc st hnoErr hfb64 hEntryLbl hpc hgp hsp hra hs0 ht0 hm hhdr hargWords
+  exact hmode b f fd vs m callerSp callerRa argsPtr retPc hflook hvslen hb64 hctop hcal hargAl
+    hraAl hargsGe entryPc st ⟨hlo, hnoErr, hfb64⟩ hEntryLbl hpc hgp hsp hra hs0 ht0 hm hhdr hargWords
 
 theorem compileFns_call_sim_callee {lkm : LinkModel} (env : CodeEnvGen lkm) (L : ProgLayout env.tab) (p : _root_.L.Prog)
     (hpOk : progOkB env.tab p = true) (hpArgs : progArgsOkB p = true)

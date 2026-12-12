@@ -320,6 +320,16 @@ theorem fnWriteMaskR_sub_callWriteMask {tab : Tab} (L : ProgLayout tab)
   · exact Or.inr (Or.inr (Or.inl h8))
   · exact Or.inr (Or.inr (Or.inr h64))
 
+theorem callWriteMask_mono {tab : Tab} (L : ProgLayout tab) {sp1 sp2 : BitVec 64}
+    (hle : sp1.toNat ≤ sp2.toNat) :
+    ∀ a, CallWriteMask L sp1 a → CallWriteMask L sp2 a := by
+  intro a ha
+  rcases ha with ⟨hs, hlt⟩ | hres | h8 | h64
+  · exact Or.inl ⟨hs, Nat.lt_of_lt_of_le hlt hle⟩
+  · exact Or.inr (Or.inl hres)
+  · exact Or.inr (Or.inr (Or.inl h8))
+  · exact Or.inr (Or.inr (Or.inr h64))
+
 theorem progMemOutside_of_resGlobR {tab : Tab} (L : ProgLayout tab)
     (fl : FrameLayout) (sp : BitVec 64) {m1 m2 : ByteMem}
     (heq : MemEqOutside L.resGlobSpan m1 m2) :

@@ -372,16 +372,42 @@ private theorem checkerChipAsm_eq :
       checkerDriverAsm checkerTabMini ++ checkerCmpDriverAsm checkerTabMini ++ checkerFnsAsm :=
   rfl
 
-/-- Any RV64 machine-code image linked from `EmitChecker.checkerChipAsmWith` under any
-    valid `LinkModel` with explicit pure-kernel `fnOrder` and `allocOf` hints and
-    `< 2 ^ 22` words (`< 16 MiB`). -/
+/-- Driver assembly parameterized by an arbitrary prefix `pfx` before `drvDoneStub`.
+    Note `checkerDriverAsm tab = checkerDrvWithPfx (drvPreDone tab) tab`. -/
+def checkerDrvWithPfx (pfx : List AsmItem) (tab : Tab := checkerTabMini) : List AsmItem :=
+  pfx ++ drvDoneStub ++ drvExhaustedStub ++ drvErrPrefix ++ drvAbortPrefix ++
+  drvRetRestoreStub tab ++ drvInitSubAsm tab
+
+theorem checkerDriverAsm_eq_withPfx (tab : Tab) :
+    checkerDriverAsm tab = checkerDrvWithPfx (drvPreDone tab) tab := by
+  rw [checkerDriverAsm_decomp, checkerDrvWithPfx, drvAllBeforeEx]
+
+/-- Parameterized unified symbolic assembly with an arbitrary driver prefix `pfx` before `drvDoneStub`. -/
+def checkerChipAsmWithPfx (pfx : List AsmItem) (fnOrder : List _root_.L.FnName)
+    (allocOf : _root_.L.FnName → _root_.L.FunDecl → RegAlloc)
+    (tab : Tab := checkerTabMini) (p : _root_.L.Prog := checkerProgMini) : List AsmItem :=
+  checkerDrvWithPfx pfx tab ++ checkerCmpDriverAsm tab ++
+    (applyOrderHint fnOrder p).flatMap (fun (f, fd) => compileFnWith (allocOf f fd) tab f fd)
+
+theorem checkerChipAsmWith_eq_withPfx (fnOrder : List _root_.L.FnName)
+    (allocOf : _root_.L.FnName → _root_.L.FunDecl → RegAlloc)
+    (tab : Tab := checkerTabMini) (p : _root_.L.Prog := checkerProgMini) :
+    checkerChipAsmWith fnOrder allocOf tab p =
+      checkerChipAsmWithPfx (drvPreDone tab) fnOrder allocOf tab p := by
+  dsimp only [checkerChipAsmWith, checkerChipAsmWithPfx]
+  rw [checkerDriverAsm_eq_withPfx tab]
+
+/-- Any RV64 machine-code image linked from `checkerChipAsmWithPfx pfx fnOrder allocOf` under any
+    valid `LinkModel` with explicit driver prefix `pfx`, pure-kernel `fnOrder` and `allocOf` hints,
+    and `< 2 ^ 22` words (`< 16 MiB`). -/
 structure LinkedCmpImage where
   lkm     : LinkModel
+  pfx     : List AsmItem := drvPreDone checkerTabMini
   fnOrder : List _root_.L.FnName
   allocOf : _root_.L.FnName → _root_.L.FunDecl → RegAlloc
   code    : Array (BitVec 32)
   labels  : LabelMap
-  hlink   : lkm.linkSpec (checkerChipAsmWith fnOrder allocOf) = .ok (code, labels)
+  hlink   : lkm.linkSpec (checkerChipAsmWithPfx pfx fnOrder allocOf) = .ok (code, labels)
   hsz     : code.size < 2 ^ 22
 
 def LinkedCmpImage.rom (img : LinkedCmpImage) : RV64.Rom :=
@@ -391,13 +417,14 @@ theorem LinkedCmpImage.size64 (img : LinkedCmpImage) : 4 * img.code.size < 2 ^ 6
   have h := img.hsz; omega
 
 def LinkedCmpImage.cmpEntryWord (img : LinkedCmpImage) : Nat :=
-  img.lkm.totalSize (checkerDriverAsm checkerTabMini)
+  img.lkm.totalSize (checkerDrvWithPfx img.pfx checkerTabMini)
 
 def LinkedCmpImage.cmpEntryPc (img : LinkedCmpImage) : BitVec 64 :=
   BitVec.ofNat 64 (4 * img.cmpEntryWord)
 
 noncomputable def defaultCheckerCmpImage : LinkedCmpImage where
   lkm     := checkerLM
+  pfx     := drvPreDone checkerTabMini
   fnOrder := chooseFnOrder checkerProgMini
   allocOf := fun _ fd => chooseRegAlloc fd
   code    := checkerCode
@@ -408,7 +435,7 @@ noncomputable def defaultCheckerCmpImage : LinkedCmpImage where
       change 1 < _root_.L.Checker.checkerProg.length
       rw [h, List.length_cons, List.length_cons]
       omega
-    rw [← checkerChipAsm_eq_with checkerTabMini checkerProgMini hgt]
+    rw [← checkerChipAsmWith_eq_withPfx, ← checkerChipAsm_eq_with checkerTabMini checkerProgMini hgt]
     exact checkerChipAsm_linkSpec
   hsz     := checkerCode_size_lt
 
@@ -417,12 +444,12 @@ def linkedCmpFnsAsm (img : LinkedCmpImage) : List AsmItem :=
     compileFnWith (img.allocOf f fd) checkerTabMini f fd
 
 theorem linkedCmpChipAsm_eq (img : LinkedCmpImage) :
-    checkerChipAsmWith img.fnOrder img.allocOf =
-      checkerDriverAsm checkerTabMini ++ checkerCmpDriverAsm checkerTabMini ++ linkedCmpFnsAsm img :=
+    checkerChipAsmWithPfx img.pfx img.fnOrder img.allocOf =
+      checkerDrvWithPfx img.pfx checkerTabMini ++ checkerCmpDriverAsm checkerTabMini ++ linkedCmpFnsAsm img :=
   rfl
 
 noncomputable def linkedCmpEnv (img : LinkedCmpImage) : CodeEnvGen img.lkm :=
-  let exPre := drvAllBeforeEx checkerTabMini
+  let exPre := img.pfx ++ drvDoneStub
   let errPre := exPre ++ drvExhaustedStub
   let abPre := errPre ++ drvErrPrefix
   let restTail := drvInitSubAsm checkerTabMini ++ checkerCmpDriverAsm checkerTabMini ++ linkedCmpFnsAsm img
@@ -439,7 +466,7 @@ noncomputable def linkedCmpEnv (img : LinkedCmpImage) : CodeEnvGen img.lkm :=
            drvRetRestoreStub checkerTabMini ++ restTail)) =
           .ok (img.code, img.labels) := by
         have h := img.hlink
-        rw [linkedCmpChipAsm_eq img, checkerDriverAsm_decomp] at h
+        rw [linkedCmpChipAsm_eq img, checkerDrvWithPfx] at h
         have hsp : drvErrPrefix = [Asm.lbl errLabel] ++ [Asm.addi AbiReg.a0 AbiReg.zero 0#12] := rfl
         rw [hsp] at h
         simpa only [errPre, exPre, restTail, List.append_assoc] using h
@@ -450,7 +477,7 @@ noncomputable def linkedCmpEnv (img : LinkedCmpImage) : CodeEnvGen img.lkm :=
           ([Asm.addi AbiReg.a1 AbiReg.zero 2#12] ++ drvRetRestoreStub checkerTabMini ++ restTail)) =
           .ok (img.code, img.labels) := by
         have h := img.hlink
-        rw [linkedCmpChipAsm_eq img, checkerDriverAsm_decomp] at h
+        rw [linkedCmpChipAsm_eq img, checkerDrvWithPfx] at h
         have hsp : drvAbortPrefix = [Asm.lbl abortLabel] ++
             [Asm.addi AbiReg.a1 AbiReg.zero 2#12] := rfl
         rw [hsp] at h
@@ -464,7 +491,7 @@ noncomputable def linkedCmpEnv (img : LinkedCmpImage) : CodeEnvGen img.lkm :=
            drvErrPrefix ++ drvAbortPrefix ++ drvRetRestoreStub checkerTabMini ++ restTail)) =
           .ok (img.code, img.labels) := by
         have h := img.hlink
-        rw [linkedCmpChipAsm_eq img, checkerDriverAsm_decomp] at h
+        rw [linkedCmpChipAsm_eq img, checkerDrvWithPfx] at h
         have hsp : drvExhaustedStub = [Asm.lbl exhaustedLabel] ++
             [Asm.addi AbiReg.a0 AbiReg.zero 0#12, Asm.addi AbiReg.a1 AbiReg.zero 1#12,
              Asm.j retRestoreLabel] := rfl
@@ -475,11 +502,11 @@ noncomputable def linkedCmpEnv (img : LinkedCmpImage) : CodeEnvGen img.lkm :=
 theorem linkedCmpFnsLinked (img : LinkedCmpImage) :
     ProgFnsLinkedWithGen (linkedCmpEnv img) img.allocOf checkerProgMini :=
   ProgFnsLinkedWithGen.of_perm (applyOrderHint_perm img.fnOrder checkerProgMini)
-    (checkerDriverAsm checkerTabMini ++ checkerCmpDriverAsm checkerTabMini) [] (by
+    (checkerDrvWithPfx img.pfx checkerTabMini ++ checkerCmpDriverAsm checkerTabMini) [] (by
       have h := img.hlink
       rw [linkedCmpChipAsm_eq img] at h
       change img.lkm.linkSpec
-        ((checkerDriverAsm checkerTabMini ++ checkerCmpDriverAsm checkerTabMini) ++ linkedCmpFnsAsm img ++ []) =
+        ((checkerDrvWithPfx img.pfx checkerTabMini ++ checkerCmpDriverAsm checkerTabMini) ++ linkedCmpFnsAsm img ++ []) =
         .ok (img.code, img.labels)
       simpa only [List.append_nil, List.append_assoc] using h)
 
@@ -1358,6 +1385,10 @@ theorem checker_retRestore_returns {lkm : LinkModel} (env : CodeEnvGen lkm)
   exact callerRestoreRet_sim env AbiReg.gp (by decide) (by decide) (env.tab.saveBase 0) T initSt
     halign p0 tail hl1 st hpc0 hgp hsaved
 
+def drvInitPreWithPfx (pfx : List AsmItem) (tab : Tab) : List AsmItem :=
+  pfx ++ drvDoneStub ++ drvExhaustedStub ++
+  drvErrPrefix ++ drvAbortPrefix ++ drvRetRestoreStub tab
+
 def drvInitPre (tab : Tab) : List AsmItem :=
   drvPreDone tab ++ drvDoneStub ++ drvExhaustedStub ++
   drvErrPrefix ++ drvAbortPrefix ++ drvRetRestoreStub tab
@@ -1376,13 +1407,13 @@ theorem checkerChipAsm_linkSpec_decomp :
 
 theorem linkedCmpChipAsm_linkSpec_decomp (img : LinkedCmpImage) :
     img.lkm.linkSpec
-      (drvPreDone checkerTabMini ++ drvDoneStub ++ drvExhaustedStub ++
+      (img.pfx ++ drvDoneStub ++ drvExhaustedStub ++
        drvErrPrefix ++ drvAbortPrefix ++ drvRetRestoreStub checkerTabMini ++
        drvInitSubAsm checkerTabMini ++
        checkerCmpDriverAsm checkerTabMini ++ linkedCmpFnsAsm img) =
       .ok ((linkedCmpEnv img).code, (linkedCmpEnv img).labels) := by
   have h := img.hlink
-  rw [linkedCmpChipAsm_eq img, checkerDriverAsm_decomp, drvAllBeforeEx] at h
+  rw [linkedCmpChipAsm_eq img, checkerDrvWithPfx] at h
   change img.lkm.linkSpec _ = .ok (img.code, img.labels)
   simpa only [List.append_assoc] using h
 
@@ -1396,11 +1427,11 @@ theorem checker_drvInit_lbl :
 
 theorem linkedCmp_drvInit_lbl (img : LinkedCmpImage) :
     lookupLabel (linkedCmpEnv img).labels drvInitLabel =
-      some (img.lkm.totalSize (drvInitPre checkerTabMini)) := by
+      some (img.lkm.totalSize (drvInitPreWithPfx img.pfx checkerTabMini)) := by
   have h := linkedCmpChipAsm_linkSpec_decomp img
   rw [drvInitSubAsm_decomp] at h
-  exact linkResolved_lbl_lm img.lkm (drvInitPre checkerTabMini) drvInitLabel _
-    (by simpa only [drvInitPre, List.append_assoc] using h)
+  exact linkResolved_lbl_lm img.lkm (drvInitPreWithPfx img.pfx checkerTabMini) drvInitLabel _
+    (by simpa only [drvInitPreWithPfx, List.append_assoc] using h)
 
 private theorem checkerEnv_exhaustedTarget_eq :
     checkerEnv.exhaustedTarget = checkerLM.totalSize (drvAllBeforeEx checkerTabMini) := rfl
@@ -1414,15 +1445,15 @@ private theorem checkerEnv_abortTarget_eq :
       checkerLM.totalSize (drvAllBeforeEx checkerTabMini ++ drvExhaustedStub ++ drvErrPrefix) := rfl
 
 private theorem linkedCmpEnv_exhaustedTarget_eq (img : LinkedCmpImage) :
-    (linkedCmpEnv img).exhaustedTarget = img.lkm.totalSize (drvAllBeforeEx checkerTabMini) := rfl
+    (linkedCmpEnv img).exhaustedTarget = img.lkm.totalSize (img.pfx ++ drvDoneStub) := rfl
 
 private theorem linkedCmpEnv_errTarget_eq (img : LinkedCmpImage) :
     (linkedCmpEnv img).errTarget =
-      img.lkm.totalSize (drvAllBeforeEx checkerTabMini ++ drvExhaustedStub) := rfl
+      img.lkm.totalSize (img.pfx ++ drvDoneStub ++ drvExhaustedStub) := rfl
 
 private theorem linkedCmpEnv_abortTarget_eq (img : LinkedCmpImage) :
     (linkedCmpEnv img).abortTarget =
-      img.lkm.totalSize (drvAllBeforeEx checkerTabMini ++ drvExhaustedStub ++ drvErrPrefix) := rfl
+      img.lkm.totalSize (img.pfx ++ drvDoneStub ++ drvExhaustedStub ++ drvErrPrefix) := rfl
 
 theorem inline_decline_returns {lkm : LinkModel} (env : CodeEnvGen lkm)
     (pre tail : List AsmItem)
@@ -1752,12 +1783,12 @@ theorem linkedCmp_exhausted_returns (img : LinkedCmpImage) (initSt : RV64.State)
       r'.getReg AbiReg.a1 = 1#64 ∧
       r'.mem = st.mem := by
   rw [linkedCmpEnv_exhaustedTarget_eq] at hpc
-  have hlink : img.lkm.linkSpec (drvAllBeforeEx checkerTabMini ++ drvExhaustedStub ++
+  have hlink : img.lkm.linkSpec ((img.pfx ++ drvDoneStub) ++ drvExhaustedStub ++
       drvErrPrefix ++ drvAbortPrefix ++ drvRetRestoreStub checkerTabMini ++
       (drvInitSubAsm checkerTabMini ++ checkerCmpDriverAsm checkerTabMini ++ linkedCmpFnsAsm img)) =
       .ok ((linkedCmpEnv img).code, (linkedCmpEnv img).labels) := by
-    simpa only [drvAllBeforeEx, List.append_assoc] using linkedCmpChipAsm_linkSpec_decomp img
-  exact checker_exhausted_stub_returns (linkedCmpEnv img) (drvAllBeforeEx checkerTabMini) _ initSt T
+    simpa only [List.append_assoc] using linkedCmpChipAsm_linkSpec_decomp img
+  exact checker_exhausted_stub_returns (linkedCmpEnv img) (img.pfx ++ drvDoneStub) _ initSt T
     halign hlink st hpc hgp hsaved
 
 theorem linkedCmp_abort_returns (img : LinkedCmpImage) (initSt : RV64.State) (T : BitVec 64)
@@ -1776,11 +1807,11 @@ theorem linkedCmp_abort_returns (img : LinkedCmpImage) (initSt : RV64.State) (T 
       r'.mem = st.mem := by
   rw [linkedCmpEnv_abortTarget_eq] at hpc
   have hlink : img.lkm.linkSpec
-      ((drvAllBeforeEx checkerTabMini ++ drvExhaustedStub ++ drvErrPrefix) ++ drvAbortPrefix ++
+      (((img.pfx ++ drvDoneStub) ++ drvExhaustedStub ++ drvErrPrefix) ++ drvAbortPrefix ++
        drvRetRestoreStub checkerTabMini ++
        (drvInitSubAsm checkerTabMini ++ checkerCmpDriverAsm checkerTabMini ++ linkedCmpFnsAsm img)) =
       .ok ((linkedCmpEnv img).code, (linkedCmpEnv img).labels) := by
-    simpa only [drvAllBeforeEx, List.append_assoc] using linkedCmpChipAsm_linkSpec_decomp img
+    simpa only [List.append_assoc] using linkedCmpChipAsm_linkSpec_decomp img
   exact checker_abort_stub_returns (linkedCmpEnv img) _ _ initSt T halign hlink st hpc hgp hsaved
 
 theorem linkedCmp_err_returns (img : LinkedCmpImage) (initSt : RV64.State) (T : BitVec 64)
@@ -1799,11 +1830,11 @@ theorem linkedCmp_err_returns (img : LinkedCmpImage) (initSt : RV64.State) (T : 
       r'.mem = st.mem := by
   rw [linkedCmpEnv_errTarget_eq] at hpc
   have hlink : img.lkm.linkSpec
-      ((drvAllBeforeEx checkerTabMini ++ drvExhaustedStub) ++ drvErrPrefix ++ drvAbortPrefix ++
+      (((img.pfx ++ drvDoneStub) ++ drvExhaustedStub) ++ drvErrPrefix ++ drvAbortPrefix ++
        drvRetRestoreStub checkerTabMini ++
        (drvInitSubAsm checkerTabMini ++ checkerCmpDriverAsm checkerTabMini ++ linkedCmpFnsAsm img)) =
       .ok ((linkedCmpEnv img).code, (linkedCmpEnv img).labels) := by
-    simpa only [drvAllBeforeEx, List.append_assoc] using linkedCmpChipAsm_linkSpec_decomp img
+    simpa only [List.append_assoc] using linkedCmpChipAsm_linkSpec_decomp img
   exact checker_err_stub_returns (linkedCmpEnv img) _ _ initSt T halign hlink st hpc hgp hsaved
 
 private theorem mem_set64_words_size (m : _root_.L.Mem) (s t : TieredArray) (i v : _root_.L.Word) :

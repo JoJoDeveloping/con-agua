@@ -2655,7 +2655,7 @@ theorem drvDone_returns (initSt : RV64.State) (T : BitVec 64)
 theorem linkedCmpDrvDone_returns (img : LinkedCmpImage) (initSt : RV64.State) (T : BitVec 64)
     (halign : isAligned (T + BitVec.ofInt 64 (checkerTabMini.saveBase 0)) 8 = true)
     (st : RV64.State)
-    (hpc : st.pc = BitVec.ofNat 64 (4 * img.lkm.totalSize (drvPreDone checkerTabMini)))
+    (hpc : st.pc = BitVec.ofNat 64 (4 * img.lkm.totalSize img.pfx))
     (hgp : st.getReg AbiReg.gp = T)
     (hsaved : DrvRegsSaved T initSt st.mem) :
     ∃ m r',
@@ -2666,12 +2666,12 @@ theorem linkedCmpDrvDone_returns (img : LinkedCmpImage) (initSt : RV64.State) (T
       r'.getReg AbiReg.a0 = st.getReg AbiReg.a0 ∧
       r'.getReg AbiReg.a1 = 0#64 ∧
       r'.mem = st.mem := by
-  have hlink0 : img.lkm.linkSpec (drvPreDone checkerTabMini ++ drvDoneStub ++ drvExhaustedStub ++
+  have hlink0 : img.lkm.linkSpec (img.pfx ++ drvDoneStub ++ drvExhaustedStub ++
       drvErrPrefix ++ drvAbortPrefix ++ drvRetRestoreStub checkerTabMini ++
       (drvInitSubAsm checkerTabMini ++ checkerCmpDriverAsm checkerTabMini ++ linkedCmpFnsAsm img)) =
       .ok ((linkedCmpEnv img).code, (linkedCmpEnv img).labels) := by
     simpa only [List.append_assoc] using linkedCmpChipAsm_linkSpec_decomp img
-  exact checker_done_stub_returns (linkedCmpEnv img) (drvPreDone checkerTabMini) _ initSt T halign hlink0 st hpc hgp hsaved
+  exact checker_done_stub_returns (linkedCmpEnv img) img.pfx _ initSt T halign hlink0 st hpc hgp hsaved
 
 private theorem cmpDrvBootCheck_sim_gen {lkm : LinkModel} (env : CodeEnvGen lkm)
     (pre post : List AsmItem)

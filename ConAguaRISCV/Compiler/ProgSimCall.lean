@@ -261,6 +261,184 @@ def FnCallSimGenCallee {lkm : LinkModel} (env : CodeEnvGen lkm) (L : ProgLayout 
           PreservedTramp st r' ∧
           ProgMemOutside (CallWriteMask L callerSp) st.mem r'.mem
 
+/-- Runtime guarantee that executing `env.rom` from state `st` never reaches `env.errTarget`
+    while `gp = L.T` and memory outside `CallWriteMask L L.stackTop` is preserved. -/
+def NoErrWithMask {lkm : LinkModel} (env : CodeEnvGen lkm) (L : ProgLayout env.tab) (st : State) : Prop :=
+  ∀ k r, RV64.run env.rom k st = .cont r →
+    r.getReg AbiReg.gp = L.T →
+    ProgMemOutside (CallWriteMask L L.stackTop) st.mem r.mem →
+    r.pc ≠ BitVec.ofNat 64 (4 * env.errTarget)
+
+theorem NoErrWithMask.of_run_mask {lkm : LinkModel} {env : CodeEnvGen lkm} {L : ProgLayout env.tab}
+    {st st' : State} {k : Nat}
+    (hno : NoErrWithMask env L st)
+    (hrun : RV64.run env.rom k st = .cont st')
+    (hmask : ProgMemOutside (CallWriteMask L L.stackTop) st.mem st'.mem) :
+    NoErrWithMask env L st' := fun k' r hrun' hgp hmask' =>
+  hno (k + k') r (by rw [run_add, hrun]; exact hrun') hgp (hmask.trans hmask')
+
+theorem NoErrWithMask.of_run_fnMask {lkm : LinkModel} {env : CodeEnvGen lkm} {L : ProgLayout env.tab}
+    {fl : FrameLayout} {sp : BitVec 64} {st st' : State} {k : Nat}
+    (htop : sp.toNat + 8 * fl.frameSlots ≤ L.stackTop.toNat)
+    (hno : NoErrWithMask env L st)
+    (hrun : RV64.run env.rom k st = .cont st')
+    (hmask : ProgMemOutside (FnWriteMaskR L fl sp) st.mem st'.mem) :
+    NoErrWithMask env L st' :=
+  hno.of_run_mask hrun (ProgMemOutside.mono (fnWriteMaskR_sub_callWriteMask L htop) hmask)
+
+/-- Unconditional callee-preserving call simulation using runtime `NoErrWithMask` instead of `stackNeedB`. -/
+def FnCallSimGenCalleeNoErr {lkm : LinkModel} (env : CodeEnvGen lkm) (L : ProgLayout env.tab) (p : _root_.L.Prog) (b : Nat) : Prop :=
+  ∀ (f : FnName) (fd : FunDecl) (vs : List _root_.L.Word) (m : _root_.L.Mem)
+    (callerSp callerRa argsPtr : BitVec 64) (retPc : Nat),
+    p.lookup f = some fd →
+    vs.length = fd.nparams →
+    b < 2 ^ 64 →
+    L.stackLimit.toNat ≤ callerSp.toNat →
+    callerSp.toNat ≤ L.stackTop.toNat →
+    isAligned callerSp 8 = true →
+    isAligned argsPtr 8 = true →
+    callerRa &&& ~~~1#64 = BitVec.ofNat 64 (4 * retPc) →
+    (∀ j, j < vs.length → ∀ k, k < 8 →
+      callerSp.toNat ≤ (argsPtr + BitVec.ofNat 64 (8 * (j - maxRes)) + BitVec.ofNat 64 k).toNat ∨
+      ¬L.stackSpan.contains (argsPtr + BitVec.ofNat 64 (8 * (j - maxRes)) + BitVec.ofNat 64 k)) →
+    ∀ (entryPc : Nat) (st : State),
+      NoErrWithMask env L st →
+      (∀ g gd, p.lookup g = some gd → fnFrameBytes gd < 2 ^ 64) →
+      lookupLabel env.labels (fnLabel f) = some entryPc →
+      st.pc = BitVec.ofNat 64 (4 * entryPc) →
+      st.getReg AbiReg.gp = L.T →
+      st.getReg AbiReg.sp = callerSp →
+      st.getReg AbiReg.ra = callerRa →
+      st.getReg AbiReg.s0 = BitVec.ofNat 64 b →
+      (maxRes < fd.nparams → st.getReg AbiReg.t0 = argsPtr) →
+      ProgMemRel env.tab L st.mem m →
+      TabHeaderOk L st.mem →
+      (∀ j, j < vs.length →
+        (if j < maxRes then st.getReg (resReg j)
+         else readWord64 st.mem (argsPtr + BitVec.ofNat 64 (8 * (j - maxRes)))) = (vs[j]!).toBitVec) →
+      match execB p b fd.body { mem := m, loc := Locals.init vs } with
+      | .ok (sig, st', b') =>
+        ∃ k r',
+          RV64.run env.rom k st = .cont r' ∧
+          r'.pc = BitVec.ofNat 64 (4 * retPc) ∧
+          r'.getReg AbiReg.gp = L.T ∧
+          r'.getReg AbiReg.sp = callerSp ∧
+          r'.getReg AbiReg.s2 = st.getReg AbiReg.s2 ∧
+          (∀ r ∈ calleeSavedBank, r'.getReg r = st.getReg r) ∧
+          r'.getReg AbiReg.s0 = BitVec.ofNat 64 b' ∧
+          b' ≤ b ∧
+          sig ≠ .brk ∧
+          sig.retVal.length ≤ env.tab.nres ∧
+          ProgMemRel env.tab L r'.mem st'.mem ∧
+          TabHeaderOk L r'.mem ∧
+          ResultsInState env.tab L r' sig.retVal ∧
+          ProgMemOutside (CallWriteMask L callerSp) st.mem r'.mem
+      | .error .outOfFuel =>
+        ∃ k r', RV64.run env.rom k st = .cont r' ∧
+          r'.pc = BitVec.ofNat 64 (4 * env.exhaustedTarget) ∧
+          PreservedTramp st r' ∧
+          ProgMemOutside (CallWriteMask L callerSp) st.mem r'.mem
+      | .error (.abort code) =>
+        ∃ k r', RV64.run env.rom k st = .cont r' ∧
+          r'.pc = BitVec.ofNat 64 (4 * env.abortTarget) ∧
+          r'.getReg AbiReg.a0 = code.toBitVec ∧
+          PreservedTramp st r' ∧
+          ProgMemOutside (CallWriteMask L callerSp) st.mem r'.mem
+      | .error _ =>
+        ∃ k r', RV64.run env.rom k st = .cont r' ∧
+          r'.pc = BitVec.ofNat 64 (4 * env.errTarget) ∧
+          PreservedTramp st r' ∧
+          ProgMemOutside (CallWriteMask L callerSp) st.mem r'.mem
+
+def StmtStackOk {lkm : LinkModel} (env : CodeEnvGen lkm) (L : ProgLayout env.tab)
+    (p : _root_.L.Prog) (useNoErr : Bool) (b : Nat) (s : _root_.L.Stmt)
+    (lm : _root_.L.Mem) (loc : _root_.L.Locals) (sp : BitVec 64) (st : State) : Prop :=
+  if useNoErr then
+    L.stackLimit.toNat ≤ sp.toNat ∧ NoErrWithMask env L st ∧
+    (∀ g gd, p.lookup g = some gd → fnFrameBytes gd < 2 ^ 64)
+  else
+    L.stackLimit.toNat + stackNeedB p b s { mem := lm, loc := loc } ≤ sp.toNat
+
+theorem StmtStackOk.stackLimit_le {lkm : LinkModel} {env : CodeEnvGen lkm} {L : ProgLayout env.tab}
+    {p : _root_.L.Prog} {useNoErr : Bool} {b : Nat} {s : _root_.L.Stmt}
+    {lm : _root_.L.Mem} {loc : _root_.L.Locals} {sp : BitVec 64} {st : State}
+    (h : StmtStackOk env L p useNoErr b s lm loc sp st) :
+    L.stackLimit.toNat ≤ sp.toNat := by
+  cases hne : useNoErr <;> simp only [StmtStackOk, hne, Bool.false_eq_true, ↓reduceIte] at h
+  · exact Nat.le_trans (Nat.le_add_right _ _) h
+  · exact h.1
+
+def CallStackOk {lkm : LinkModel} (env : CodeEnvGen lkm) (L : ProgLayout env.tab)
+    (p : _root_.L.Prog) (useNoErr : Bool) (b : Nat) (fd : FunDecl) (vs : List _root_.L.Word)
+    (m : _root_.L.Mem) (callerSp : BitVec 64) (st : State) : Prop :=
+  if useNoErr then
+    L.stackLimit.toNat ≤ callerSp.toNat ∧ NoErrWithMask env L st ∧
+    (∀ g gd, p.lookup g = some gd → fnFrameBytes gd < 2 ^ 64)
+  else
+    L.stackLimit.toNat + fnFrameBytes fd + stackNeedB p b fd.body { mem := m, loc := Locals.init vs } ≤ callerSp.toNat
+
+def FnCallSimGenCalleeMode {lkm : LinkModel} (env : CodeEnvGen lkm) (L : ProgLayout env.tab)
+    (p : _root_.L.Prog) (useNoErr : Bool) (b : Nat) : Prop :=
+  ∀ (f : FnName) (fd : FunDecl) (vs : List _root_.L.Word) (m : _root_.L.Mem)
+    (callerSp callerRa argsPtr : BitVec 64) (retPc : Nat),
+    p.lookup f = some fd →
+    vs.length = fd.nparams →
+    b < 2 ^ 64 →
+    callerSp.toNat ≤ L.stackTop.toNat →
+    isAligned callerSp 8 = true →
+    isAligned argsPtr 8 = true →
+    callerRa &&& ~~~1#64 = BitVec.ofNat 64 (4 * retPc) →
+    (∀ j, j < vs.length → ∀ k, k < 8 →
+      callerSp.toNat ≤ (argsPtr + BitVec.ofNat 64 (8 * (j - maxRes)) + BitVec.ofNat 64 k).toNat ∨
+      ¬L.stackSpan.contains (argsPtr + BitVec.ofNat 64 (8 * (j - maxRes)) + BitVec.ofNat 64 k)) →
+    ∀ (entryPc : Nat) (st : State),
+      CallStackOk env L p useNoErr b fd vs m callerSp st →
+      lookupLabel env.labels (fnLabel f) = some entryPc →
+      st.pc = BitVec.ofNat 64 (4 * entryPc) →
+      st.getReg AbiReg.gp = L.T →
+      st.getReg AbiReg.sp = callerSp →
+      st.getReg AbiReg.ra = callerRa →
+      st.getReg AbiReg.s0 = BitVec.ofNat 64 b →
+      (maxRes < fd.nparams → st.getReg AbiReg.t0 = argsPtr) →
+      ProgMemRel env.tab L st.mem m →
+      TabHeaderOk L st.mem →
+      (∀ j, j < vs.length →
+        (if j < maxRes then st.getReg (resReg j)
+         else readWord64 st.mem (argsPtr + BitVec.ofNat 64 (8 * (j - maxRes)))) = (vs[j]!).toBitVec) →
+      match execB p b fd.body { mem := m, loc := Locals.init vs } with
+      | .ok (sig, st', b') =>
+        ∃ k r',
+          RV64.run env.rom k st = .cont r' ∧
+          r'.pc = BitVec.ofNat 64 (4 * retPc) ∧
+          r'.getReg AbiReg.gp = L.T ∧
+          r'.getReg AbiReg.sp = callerSp ∧
+          r'.getReg AbiReg.s2 = st.getReg AbiReg.s2 ∧
+          (∀ r ∈ calleeSavedBank, r'.getReg r = st.getReg r) ∧
+          r'.getReg AbiReg.s0 = BitVec.ofNat 64 b' ∧
+          b' ≤ b ∧
+          sig ≠ .brk ∧
+          sig.retVal.length ≤ env.tab.nres ∧
+          ProgMemRel env.tab L r'.mem st'.mem ∧
+          TabHeaderOk L r'.mem ∧
+          ResultsInState env.tab L r' sig.retVal ∧
+          ProgMemOutside (CallWriteMask L callerSp) st.mem r'.mem
+      | .error .outOfFuel =>
+        ∃ k r', RV64.run env.rom k st = .cont r' ∧
+          r'.pc = BitVec.ofNat 64 (4 * env.exhaustedTarget) ∧
+          PreservedTramp st r' ∧
+          ProgMemOutside (CallWriteMask L callerSp) st.mem r'.mem
+      | .error (.abort code) =>
+        ∃ k r', RV64.run env.rom k st = .cont r' ∧
+          r'.pc = BitVec.ofNat 64 (4 * env.abortTarget) ∧
+          r'.getReg AbiReg.a0 = code.toBitVec ∧
+          PreservedTramp st r' ∧
+          ProgMemOutside (CallWriteMask L callerSp) st.mem r'.mem
+      | .error _ =>
+        ∃ k r', RV64.run env.rom k st = .cont r' ∧
+          r'.pc = BitVec.ofNat 64 (4 * env.errTarget) ∧
+          PreservedTramp st r' ∧
+          ProgMemOutside (CallWriteMask L callerSp) st.mem r'.mem
+
 private theorem StmtOutcomeR.prepend {lkm : LinkModel} {env : CodeEnvGen lkm} {L : ProgLayout env.tab}
     {fl : FrameLayout} (hfl : FrameLayoutOk fl) {sp : BitVec 64} {b1 b2 : Nat}
     {st st1 : State} {retLbl : String} {brkLbl : Option String} {endPC endPC' : Nat}
@@ -551,6 +729,7 @@ private theorem evalArgs_congr_eq_ok {es : List Expr} {m : _root_.L.Mem} {l1 l2 
   · rw [h, h2] at ha; exact False.elim ha
 
 private theorem prog_ite_step_sim {lkm : LinkModel} (env : CodeEnvGen lkm) (L : ProgLayout env.tab) (p : _root_.L.Prog)
+    (useNoErr : Bool)
     (fl : FrameLayout) (hfl : FrameLayoutOk fl) (b : Nat) (lm : _root_.L.Mem) (loc : _root_.L.Locals)
     (sp : BitVec 64) (pfx : String) (lblId : Nat) (brkLbl : Option String) (retLbl : String) (retPc : Nat)
     (isTail : Bool) (c : _root_.L.Cond) (s1 s2 : _root_.L.Stmt)
@@ -565,13 +744,13 @@ private theorem prog_ite_step_sim {lkm : LinkModel} (env : CodeEnvGen lkm) (L : 
     (habort0 : stmtHasAbort0 (.ite c s1 s2) = true → Abort0StubOk env pfx)
     (habortK : ∀ k ∈ stmtColdAbortConstsRaw (.ite c s1 s2), AbortKStubOk env pfx k)
     (_hb64 : b < 2 ^ 64) (hal : isAligned sp 8 = true)
-    (hlim : L.stackLimit.toNat + stackNeedB p b (.ite c s1 s2) { mem := lm, loc := loc } ≤ sp.toNat)
     (htop : sp.toNat + 8 * fl.frameSlots ≤ L.stackTop.toNat)
     (pre post : List AsmItem)
     (hTail : isTail = true → lkm.totalSize pre + lkm.totalSize (compileSR env.tab fl pfx lblId brkLbl retLbl isTail (.ite c s1 s2)).1 = retPc)
     (hlink : lkm.linkSpec (pre ++ (compileSR env.tab fl pfx lblId brkLbl retLbl isTail (.ite c s1 s2)).1 ++ post) =
       .ok (env.code, env.labels))
-    (st : State) (hpc : st.pc = BitVec.ofNat 64 (4 * lkm.totalSize pre))
+    (st : State) (hlim : StmtStackOk env L p useNoErr b (.ite c s1 s2) lm loc sp st)
+    (hpc : st.pc = BitVec.ofNat 64 (4 * lkm.totalSize pre))
     (hgp : st.getReg AbiReg.gp = L.T) (ht5 : T5GpOk L fl st) (hsp : st.getReg AbiReg.sp = sp)
     (hs0 : st.getReg AbiReg.s0 = BitVec.ofNat 64 b)
     (hm : ProgMemRel env.tab L st.mem lm)
@@ -582,7 +761,7 @@ private theorem prog_ite_step_sim {lkm : LinkModel} (env : CodeEnvGen lkm) (L : 
       stmtArgsOkB p s1 = true →
       usedTempsStmtR fl.isLeaf fl.alloc s1 ≤ fl.usedTemps →
       (fl.isLeaf = true → stmtHasCall s1 = false) →
-      L.stackLimit.toNat + stackNeedB p b s1 { mem := lm, loc := loc } ≤ sp.toNat →
+      StmtStackOk env L p useNoErr b s1 lm loc sp st1 →
       (isT = true → lkm.totalSize pre1 + lkm.totalSize (compileSR env.tab fl pfx lid brkLbl retLbl isT s1).1 = retPc) →
       lkm.linkSpec (pre1 ++ (compileSR env.tab fl pfx lid brkLbl retLbl isT s1).1 ++ post1) = .ok (env.code, env.labels) →
       st1.pc = BitVec.ofNat 64 (4 * lkm.totalSize pre1) →
@@ -599,7 +778,7 @@ private theorem prog_ite_step_sim {lkm : LinkModel} (env : CodeEnvGen lkm) (L : 
       stmtArgsOkB p s2 = true →
       usedTempsStmtR fl.isLeaf fl.alloc s2 ≤ fl.usedTemps →
       (fl.isLeaf = true → stmtHasCall s2 = false) →
-      L.stackLimit.toNat + stackNeedB p b s2 { mem := lm, loc := loc } ≤ sp.toNat →
+      StmtStackOk env L p useNoErr b s2 lm loc sp st2 →
       (isT = true → lkm.totalSize pre2 + lkm.totalSize (compileSR env.tab fl pfx lid brkLbl retLbl isT s2).1 = retPc) →
       lkm.linkSpec (pre2 ++ (compileSR env.tab fl pfx lid brkLbl retLbl isT s2).1 ++ post2) = .ok (env.code, env.labels) →
       st2.pc = BitVec.ofNat 64 (4 * lkm.totalSize pre2) →
@@ -614,6 +793,7 @@ private theorem prog_ite_step_sim {lkm : LinkModel} (env : CodeEnvGen lkm) (L : 
     StmtOutcomeR env L fl sp b st retLbl brkLbl
       (lkm.totalSize pre + lkm.totalSize (compileSR env.tab fl pfx lblId brkLbl retLbl isTail (.ite c s1 s2)).1) na nb tco
       (execB p b (.ite c s1 s2) { mem := lm, loc := loc }) := by
+  have hloLim : L.stackLimit.toNat ≤ sp.toNat := hlim.stackLimit_le
   have hLeaf1 : fl.isLeaf = true → stmtHasCall s1 = false := fun hl =>
     (Bool.or_eq_false_iff.mp (by simpa [stmtHasCall] using hLeaf hl)).1
   have hLeaf2 : fl.isLeaf = true → stmtHasCall s2 = false := fun hl =>
@@ -763,7 +943,11 @@ private theorem prog_ite_step_sim {lkm : LinkModel} (env : CodeEnvGen lkm) (L : 
             have hlink1 : lkm.linkSpec ((pre ++ rC.1) ++ r1.1 ++ ([Asm.lbl endLbl] ++ post)) =
                 .ok (env.code, env.labels) := by simpa [List.append_assoc] using hlink
             have hres1 := ih1 rC.2 false (pre ++ rC.1) _ st1 hs1Ok hs1Args (by omega) hLeaf1
-              (by rw [hlimIte] at hlim; exact hlim) (fun h => by cases h)
+              (by
+                cases hne : useNoErr <;> simp only [StmtStackOk, hne, Bool.false_eq_true, ↓reduceIte] at hlim ⊢
+                · rw [hlimIte] at hlim; exact hlim
+                · exact ⟨hlim.1, hlim.2.1.of_run_fnMask htop hrunC hpmC, hlim.2.2⟩)
+              (fun h => by cases h)
               hlink1 (by simpa [lkm.totalSize_append] using hpc1)
               (hpresC.abi.gp.trans hgp) (ht5.of_preserved hpresC) (hpresC.abi.sp.trans hsp) (hpresC.abi.s0.trans hs0) hm1 (hf1'.toLive hs1Ag) hhdr1
               (htco.of_step L hfl (by omega) htop hpresC.toFrameNoS0_all hpmC)
@@ -899,7 +1083,11 @@ private theorem prog_ite_step_sim {lkm : LinkModel} (env : CodeEnvGen lkm) (L : 
             have hlink2 : lkm.linkSpec ((pre ++ rC.1) ++ r2.1 ++ ([Asm.lbl endLbl] ++ post)) =
                 .ok (env.code, env.labels) := by simpa [List.append_assoc] using hlink
             have hres2 := ih2 rC.2 false (pre ++ rC.1) _ st1 hs2Ok hs2Args (by omega) hLeaf2
-              (by rw [hlimIte] at hlim; exact hlim) (fun h => by cases h)
+              (by
+                cases hne : useNoErr <;> simp only [StmtStackOk, hne, Bool.false_eq_true, ↓reduceIte] at hlim ⊢
+                · rw [hlimIte] at hlim; exact hlim
+                · exact ⟨hlim.1, hlim.2.1.of_run_fnMask htop hrunC hpmC, hlim.2.2⟩)
+              (fun h => by cases h)
               hlink2 (by simpa [lkm.totalSize_append] using hpc1)
               (hpresC.abi.gp.trans hgp) (ht5.of_preserved hpresC) (hpresC.abi.sp.trans hsp) (hpresC.abi.s0.trans hs0) hm1 (hf1'.toLive hs2Ag) hhdr1
               (htco.of_step L hfl (by omega) htop hpresC.toFrameNoS0_all hpmC)
@@ -951,7 +1139,11 @@ private theorem prog_ite_step_sim {lkm : LinkModel} (env : CodeEnvGen lkm) (L : 
       have hlink1 : lkm.linkSpec ((pre ++ rC.1) ++ r1.1 ++ (jEnd ++ [Asm.lbl elseLbl] ++ r2.1 ++ [Asm.lbl endLbl] ++ post)) =
           .ok (env.code, env.labels) := by simpa [List.append_assoc] using hlink
       have hres1 := ih1 rC.2 false (pre ++ rC.1) _ st1 hs1Ok hs1Args (by omega) hLeaf1
-        (by rw [hlimIte] at hlim; exact hlim) (fun h => by cases h)
+        (by
+          cases hne : useNoErr <;> simp only [StmtStackOk, hne, Bool.false_eq_true, ↓reduceIte] at hlim ⊢
+          · rw [hlimIte] at hlim; exact hlim
+          · exact ⟨hlim.1, hlim.2.1.of_run_fnMask htop hrunC hpmC, hlim.2.2⟩)
+        (fun h => by cases h)
         hlink1 (by simpa [lkm.totalSize_append] using hpc1)
         (hpresC.abi.gp.trans hgp) (ht5.of_preserved hpresC) (hpresC.abi.sp.trans hsp) (hpresC.abi.s0.trans hs0) hm1 (hf1'.toLive hs1Ag) hhdr1
         (htco.of_step L hfl (by omega) htop hpresC.toFrameNoS0_all hpmC)
@@ -1005,13 +1197,17 @@ private theorem prog_ite_step_sim {lkm : LinkModel} (env : CodeEnvGen lkm) (L : 
         rw [htwEq]; dsimp only [pre2, r2, r1, rC, elseLbl, endLbl, jEnd]
         simp only [lkm.totalSize_append, Nat.add_assoc]
       have hres2 := ih2 r1.2 isTail pre2 _ st1 hs2Ok hs2Args (by omega) hLeaf2
-        (by rw [hlimIte] at hlim; exact hlim)
+        (by
+          cases hne : useNoErr <;> simp only [StmtStackOk, hne, Bool.false_eq_true, ↓reduceIte] at hlim ⊢
+          · rw [hlimIte] at hlim; exact hlim
+          · exact ⟨hlim.1, hlim.2.1.of_run_fnMask htop hrunC hpmC, hlim.2.2⟩)
         (fun ht => by rw [hpcEndEq]; exact hTail ht)
         hlink2 hpc2' (hpresC.abi.gp.trans hgp) (ht5.of_preserved hpresC) (hpresC.abi.sp.trans hsp) (hpresC.abi.s0.trans hs0) hm1 (hf1'.toLive hs2Ag) hhdr1
         (htco.of_step L hfl (by omega) htop hpresC.toFrameNoS0_all hpmC)
       exact hres2.prepend hfl htop kc hrunC hpresC.toFrameNoS0_all hpmC (Nat.le_refl b) hpcEndEq
 
 private theorem prog_while_step_sim {lkm : LinkModel} (env : CodeEnvGen lkm) (L : ProgLayout env.tab) (p : _root_.L.Prog)
+    (useNoErr : Bool)
     (fl : FrameLayout) (hfl : FrameLayoutOk fl) (b : Nat) (lm : _root_.L.Mem) (loc : _root_.L.Locals)
     (sp : BitVec 64) (pfx : String) (lblId : Nat) (brkLbl : Option String) (retLbl : String) (isTail : Bool)
     (c : _root_.L.Cond) (body : _root_.L.Stmt)
@@ -1023,12 +1219,12 @@ private theorem prog_while_step_sim {lkm : LinkModel} (env : CodeEnvGen lkm) (L 
     (hTmp : max (usedTempsCond c) (usedTempsStmtR fl.isLeaf fl.alloc body) ≤ fl.usedTemps)
     (hLeaf : fl.isLeaf = true → stmtHasCall (.while c body) = false)
     (hb64 : b < 2 ^ 64) (hal : isAligned sp 8 = true)
-    (hlim : L.stackLimit.toNat + stackNeedB p b (.while c body) { mem := lm, loc := loc } ≤ sp.toNat)
     (htop : sp.toNat + 8 * fl.frameSlots ≤ L.stackTop.toNat)
     (pre post : List AsmItem)
     (hlink : lkm.linkSpec (pre ++ (compileSR env.tab fl pfx lblId brkLbl retLbl isTail (.while c body)).1 ++ post) =
       .ok (env.code, env.labels))
-    (st : State) (hpc : st.pc = BitVec.ofNat 64 (4 * lkm.totalSize pre))
+    (st : State) (hlim : StmtStackOk env L p useNoErr b (.while c body) lm loc sp st)
+    (hpc : st.pc = BitVec.ofNat 64 (4 * lkm.totalSize pre))
     (hgp : st.getReg AbiReg.gp = L.T) (ht5 : T5GpOk L fl st) (hsp : st.getReg AbiReg.sp = sp)
     (hs0 : st.getReg AbiReg.s0 = BitVec.ofNat 64 b)
     (hm : ProgMemRel env.tab L st.mem lm)
@@ -1040,7 +1236,7 @@ private theorem prog_while_step_sim {lkm : LinkModel} (env : CodeEnvGen lkm) (L 
       stmtArgsOkB p body = true →
       usedTempsStmtR fl.isLeaf fl.alloc body ≤ fl.usedTemps →
       (fl.isLeaf = true → stmtHasCall body = false) →
-      L.stackLimit.toNat + stackNeedB p b' body { mem := lm', loc := loc' } ≤ sp.toNat →
+      StmtStackOk env L p useNoErr b' body lm' loc' sp stB →
       (∀ tgt, some s!"{pfx}_endw_{lblId}" = some tgt → ∃ tgtPc, lookupLabel env.labels tgt = some tgtPc) →
       lkm.linkSpec (preB ++ (compileSR env.tab fl pfx (lblId + 2) (some s!"{pfx}_endw_{lblId}") retLbl false body).1 ++ postB) = .ok (env.code, env.labels) →
       stB.pc = BitVec.ofNat 64 (4 * lkm.totalSize preB) →
@@ -1056,6 +1252,7 @@ private theorem prog_while_step_sim {lkm : LinkModel} (env : CodeEnvGen lkm) (L 
     StmtOutcomeR env L fl sp b st retLbl brkLbl
       (lkm.totalSize pre + lkm.totalSize (compileSR env.tab fl pfx lblId brkLbl retLbl isTail (.while c body)).1) na nb tco
       (execB p b (.while c body) { mem := lm, loc := loc }) := by
+  have hloLim : L.stackLimit.toNat ≤ sp.toNat := hlim.stackLimit_le
   let nW : Var → Bool := fun x => (stmtVarCallFree x (.while c body) (na x) (nb x)).1
   let loopLbl := s!"{pfx}_while_{lblId}"
   let condLbl := s!"{pfx}_while_{lblId + 1}"
@@ -1093,7 +1290,7 @@ private theorem prog_while_step_sim {lkm : LinkModel} (env : CodeEnvGen lkm) (L 
   have hframeValid : (frameSpanR fl sp).valid := Nat.le_trans htop L.hStackValid
   have hloopSim : ∀ (b' : Nat), b' ≤ b →
       ∀ (lm0 : _root_.L.Mem) (loc0 : _root_.L.Locals) (stC : State),
-        L.stackLimit.toNat + stackNeedB p b' (.while c body) { mem := lm0, loc := loc0 } ≤ sp.toNat →
+        StmtStackOk env L p useNoErr b' (.while c body) lm0 loc0 sp stC →
         stC.pc = BitVec.ofNat 64 (4 * lkm.totalSize preCond) →
         stC.getReg AbiReg.gp = L.T → T5GpOk L fl stC → stC.getReg AbiReg.sp = sp →
         stC.getReg AbiReg.s0 = BitVec.ofNat 64 b' →
@@ -1107,6 +1304,7 @@ private theorem prog_while_step_sim {lkm : LinkModel} (env : CodeEnvGen lkm) (L 
     induction b' using Nat.strongRecOn with
     | ind b' ihLoop =>
       intro hb' lm0 loc0 stC hlimW hpcC hgpC ht5C hspC hs0C hmC hfC hhdrC htcoC
+      have hloLimW : L.stackLimit.toNat ≤ sp.toNat := hlimW.stackLimit_le
       let loc' := ghostLoc fl sp stC loc0 nW
       have hf' : ProgFrameOkR L fl sp stC loc' := ghostLoc_frameOk hfC
       have hagW : ∀ x, nW x = true → loc' x = loc0 x := ghostLoc_agree fl sp stC loc0 nW
@@ -1147,18 +1345,20 @@ private theorem prog_while_step_sim {lkm : LinkModel} (env : CodeEnvGen lkm) (L 
           simp only [beq_self_eq_true, ↓reduceIte] at hpc1
           have hlimW0 := stackNeedB_while p b' c body { mem := lm0, loc := loc0 }
           rw [hce0] at hlimW0
-          have hlimBody : L.stackLimit.toNat + stackNeedB p b' body { mem := lm0, loc := loc0 } ≤ sp.toNat := by
-            cases hxb' : execB p b' body { mem := lm0, loc := loc0 } with
-            | error _ => simp only [hxb'] at hlimW0; rw [hlimW0] at hlimW; exact hlimW
-            | ok resB =>
-              rcases resB with ⟨sigB, stB, bB⟩
-              cases sigB with
-              | brk => simp only [hxb'] at hlimW0; rw [hlimW0] at hlimW; exact hlimW
-              | ret _ => simp only [hxb'] at hlimW0; rw [hlimW0] at hlimW; exact hlimW
-              | normal =>
-                cases bB with
-                | zero => simp only [hxb'] at hlimW0; rw [hlimW0] at hlimW; exact hlimW
-                | succ b1' => simp only [hxb'] at hlimW0; omega
+          have hlimBody : StmtStackOk env L p useNoErr b' body lm0 loc0 sp st1 := by
+            cases hne : useNoErr <;> simp only [StmtStackOk, hne, Bool.false_eq_true, ↓reduceIte] at hlimW ⊢
+            · cases hxb' : execB p b' body { mem := lm0, loc := loc0 } with
+              | error _ => simp only [hxb'] at hlimW0; rw [hlimW0] at hlimW; exact hlimW
+              | ok resB =>
+                rcases resB with ⟨sigB, stB, bB⟩
+                cases sigB with
+                | brk => simp only [hxb'] at hlimW0; rw [hlimW0] at hlimW; exact hlimW
+                | ret _ => simp only [hxb'] at hlimW0; rw [hlimW0] at hlimW; exact hlimW
+                | normal =>
+                  cases bB with
+                  | zero => simp only [hxb'] at hlimW0; rw [hlimW0] at hlimW; exact hlimW
+                  | succ b1' => simp only [hxb'] at hlimW0; omega
+            · exact ⟨hlimW.1, hlimW.2.1.of_run_fnMask htop hrunC hpmC, hlimW.2.2⟩
           have hlinkB : lkm.linkSpec (preBody ++ rB.1 ++ (tailLoop ++ rC.1 ++ [Asm.lbl endLbl] ++ post)) =
               .ok (env.code, env.labels) := by
             simpa [preBody, List.append_assoc] using hlink
@@ -1267,16 +1467,20 @@ private theorem prog_while_step_sim {lkm : LinkModel} (env : CodeEnvGen lkm) (L 
                     rw [hlx] at hfx; dsimp only at hfx ⊢
                     rw [hmemLoopEq]; exact hfx
                 have hs0Loop : r2s.getReg AbiReg.s0 = BitVec.ofNat 64 b1' := hs0Val
-                have houtLoop : ProgMemOutside (FnWriteMaskR L fl sp) stC.mem r2s.mem := by
-                  rw [hmemLoopEq]; exact hpmC.trans houtB
-                have hnext := ihLoop b1' (by omega) (by omega) st2.mem st2.loc r2s
-                  (by change L.stackLimit.toNat + stackNeedB p b1' (.while c body) st2 ≤ sp.toNat; omega) hpc2s'
-                  (hpresMid.abi.gp.trans hgpC) (ht5C.of_frameNoS0 hpresMid) (hpresMid.abi.sp.trans hspC) hs0Loop
-                  (by rw [hmemLoopEq]; exact hmB) hfLoop (by rw [hmemLoopEq]; exact hhdrB)
-                  (htcoC.of_step L hfl (by omega) htop hpresMid houtLoop)
                 have hrunUp : RV64.run env.rom (kc + kb + kBr + 1) stC = .cont r2s := by
                   rw [run_add, run_add, run_add, hrunC]
                   dsimp only; rw [hrunB]; dsimp only; rw [hrun1s]; exact hrun2s
+                have houtLoop : ProgMemOutside (FnWriteMaskR L fl sp) stC.mem r2s.mem := by
+                  rw [hmemLoopEq]; exact hpmC.trans houtB
+                have hlimNext : StmtStackOk env L p useNoErr b1' (.while c body) st2.mem st2.loc sp r2s := by
+                  cases hne : useNoErr <;> simp only [StmtStackOk, hne, Bool.false_eq_true, ↓reduceIte] at hlimW ⊢
+                  · change L.stackLimit.toNat + stackNeedB p b1' (.while c body) st2 ≤ sp.toNat; omega
+                  · exact ⟨hlimW.1, hlimW.2.1.of_run_fnMask htop hrunUp houtLoop, hlimW.2.2⟩
+                have hnext := ihLoop b1' (by omega) (by omega) st2.mem st2.loc r2s
+                  hlimNext hpc2s'
+                  (hpresMid.abi.gp.trans hgpC) (ht5C.of_frameNoS0 hpresMid) (hpresMid.abi.sp.trans hspC) hs0Loop
+                  (by rw [hmemLoopEq]; exact hmB) hfLoop (by rw [hmemLoopEq]; exact hhdrB)
+                  (htcoC.of_step L hfl (by omega) htop hpresMid houtLoop)
                 exact hnext.prepend hfl htop _ hrunUp hpresMid houtLoop (by omega) rfl
   have hlinkJ0 : lkm.linkSpec (pre ++ [Asm.j condLbl] ++ ([Asm.lbl loopLbl] ++ rB.1 ++ tailLoop ++ rC.1 ++ [Asm.lbl endLbl] ++ post)) =
       .ok (env.code, env.labels) := by
@@ -1288,7 +1492,11 @@ private theorem prog_while_step_sim {lkm : LinkModel} (env : CodeEnvGen lkm) (L 
   have hpresJ0 : PreservedFrameNoS0 fl st stJ0 := PreservedFrameNoS0.of_other_t6 hothJ0
   have hpmJ0 : ProgMemOutside (FnWriteMaskR L fl sp) st.mem stJ0.mem := by
     rw [hmemJ0]; exact ProgMemOutside.refl _ _
-  have hresLoop := hloopSim b (Nat.le_refl b) lm loc stJ0 hlim hpcJ0
+  have hlimJ0 : StmtStackOk env L p useNoErr b (.while c body) lm loc sp stJ0 := by
+    cases hne : useNoErr <;> simp only [StmtStackOk, hne, Bool.false_eq_true, ↓reduceIte] at hlim ⊢
+    · exact hlim
+    · exact ⟨hlim.1, hlim.2.1.of_run_fnMask htop hrunJ0 hpmJ0, hlim.2.2⟩
+  have hresLoop := hloopSim b (Nat.le_refl b) lm loc stJ0 hlimJ0 hpcJ0
     (hpresJ0.abi.gp.trans hgp) (ht5.of_frameNoS0 hpresJ0) (hpresJ0.abi.sp.trans hsp)
     ((hothJ0 _ (by decide)).trans hs0) (by rw [hmemJ0]; exact hm)
     (hf.of_other_t6 hfl hframeValid hothJ0 hmemJ0) (by rw [hmemJ0]; exact hhdr)
@@ -1660,6 +1868,7 @@ private theorem prog_callArgs_sim {lkm : LinkModel} (env : CodeEnvGen lkm) (L : 
           by rw [hmem14]; exact hout0, hargsAl, ht0_4, hargsGe, hargWords4⟩
 
 private theorem prog_call_step_sim {lkm : LinkModel} (env : CodeEnvGen lkm) (L : ProgLayout env.tab) (p : _root_.L.Prog)
+    (useNoErr : Bool)
     (fl : FrameLayout) (hfl : FrameLayoutOk fl) (b : Nat) (lm : _root_.L.Mem) (loc : _root_.L.Locals)
     (sp : BitVec 64) (pfx : String) (lblId : Nat) (brkLbl : Option String) (retLbl : String) (isTail : Bool)
     (xs : List _root_.L.Var) (f : FnName) (args : List _root_.L.Expr)
@@ -1673,14 +1882,14 @@ private theorem prog_call_step_sim {lkm : LinkModel} (env : CodeEnvGen lkm) (L :
     (hnoClob : ∀ y ry, fl.alloc.lookup y = some ry → na y = true → ∀ x ∈ xs, x ≠ y → fl.alloc.lookup x ≠ some ry)
     (hResValid : callResListValid fl.alloc xs = true)
     (hb64 : b < 2 ^ 64) (hal : isAligned sp 8 = true)
-    (hlim : L.stackLimit.toNat + stackNeedB p b (.call xs f args) { mem := lm, loc := loc } ≤ sp.toNat)
     (htop : sp.toNat + 8 * fl.frameSlots ≤ L.stackTop.toNat)
     (hfnLbl : ∃ fnPc, lookupLabel env.labels (fnLabel f) = some fnPc)
-    (hcall : ∀ b', b' < b → FnCallSimGenCallee env L p b')
+    (hcall : ∀ b', b' < b → FnCallSimGenCalleeMode env L p useNoErr b')
     (pre post : List AsmItem)
     (hlink : lkm.linkSpec (pre ++ (compileSR env.tab fl pfx lblId brkLbl retLbl isTail (.call xs f args)).1 ++ post) =
       .ok (env.code, env.labels))
-    (st : State) (hpc : st.pc = BitVec.ofNat 64 (4 * lkm.totalSize pre))
+    (st : State) (hlim : StmtStackOk env L p useNoErr b (.call xs f args) lm loc sp st)
+    (hpc : st.pc = BitVec.ofNat 64 (4 * lkm.totalSize pre))
     (hgp : st.getReg AbiReg.gp = L.T) (ht5 : T5GpOk L fl st) (hsp : st.getReg AbiReg.sp = sp)
     (hs0 : st.getReg AbiReg.s0 = BitVec.ofNat 64 b)
     (hm : ProgMemRel env.tab L st.mem lm)
@@ -1689,6 +1898,7 @@ private theorem prog_call_step_sim {lkm : LinkModel} (env : CodeEnvGen lkm) (L :
     StmtOutcomeR env L fl sp b st retLbl brkLbl
       (lkm.totalSize pre + lkm.totalSize (compileSR env.tab fl pfx lblId brkLbl retLbl isTail (.call xs f args)).1) na nb tco
       (execB p b (.call xs f args) { mem := lm, loc := loc }) := by
+  have hloLim : L.stackLimit.toNat ≤ sp.toNat := hlim.stackLimit_le
   have hnotLeaf : fl.isLeaf = false := by
     cases hl : fl.isLeaf with
     | false => rfl
@@ -1780,15 +1990,20 @@ private theorem prog_call_step_sim {lkm : LinkModel} (env : CodeEnvGen lkm) (L :
           have h := hargWords4 j hj; simpa [hjm] using h
       have hlimC := stackNeedB_call p (b' + 1) xs f args { mem := lm, loc := loc }
       rw [hea0, hflook] at hlimC; dsimp only at hlimC
-      have hcallF := hcall b' (Nat.lt_succ_self b') f fd vs lm sp (st6.getReg AbiReg.ra) argsPtr
-        (lkm.totalSize pre4 + lkm.itemSize (.call (fnLabel f)))
-        hflook (hvslen.trans hflen) (by omega) (by rw [hlimC, ← Nat.add_assoc] at hlim; exact hlim) (by omega) hal hargsAl
-        (by rw [hra_6]; exact mul4_and_not1 (lkm.totalSize pre4 + lkm.itemSize (.call (fnLabel f))))
-        hargsGe fnPc st6 hfnPc (by rw [hpc6, htgtFnEq])
-        (hpres46.gp.trans (hpres4.gp.trans hgp)) (hpres46.sp.trans (hpres4.sp.trans hsp)) rfl
-        hs0_6 ht0_6 (by rw [hmem6']; exact hm4) (by rw [hmem6']; exact hhdr4) hargWords6
       have hrunUp : RV64.run env.rom (kPre + kCall) st = .cont st6 := by
         rw [run_add, hrunPre]; exact hrun5
+      have hcallF := hcall b' (Nat.lt_succ_self b') f fd vs lm sp (st6.getReg AbiReg.ra) argsPtr
+        (lkm.totalSize pre4 + lkm.itemSize (.call (fnLabel f)))
+        hflook (hvslen.trans hflen) (by omega) (by omega) hal hargsAl
+        (by rw [hra_6]; exact mul4_and_not1 (lkm.totalSize pre4 + lkm.itemSize (.call (fnLabel f))))
+        hargsGe fnPc st6
+        (by
+          cases hne : useNoErr <;> simp only [CallStackOk, StmtStackOk, hne, Bool.false_eq_true, ↓reduceIte] at hlim ⊢
+          · rw [hlimC, ← Nat.add_assoc] at hlim; exact hlim
+          · exact ⟨hlim.1, hlim.2.1.of_run_fnMask htop hrunUp (by rw [hmem6']; exact hpm4), hlim.2.2⟩)
+        hfnPc (by rw [hpc6, htgtFnEq])
+        (hpres46.gp.trans (hpres4.gp.trans hgp)) (hpres46.sp.trans (hpres4.sp.trans hsp)) rfl
+        hs0_6 ht0_6 (by rw [hmem6']; exact hm4) (by rw [hmem6']; exact hhdr4) hargWords6
       rw [execB_call, hea0, hflook]; dsimp only
       cases hxF : execB p b' fd.body { mem := lm, loc := Locals.init vs } with
       | error err =>
@@ -2499,13 +2714,14 @@ theorem regAllocGraphValid_extract {fl : FrameLayout} {fd : FunDecl}
   have h2 := hgr.2 (y, ry) (list_lookup_mem hly)
   exact h2.2.1
 
-theorem progExecB_step_lbls {lkm : LinkModel} (env : CodeEnvGen lkm) (L : ProgLayout env.tab) (p : _root_.L.Prog)
+theorem progExecB_step_lbls_mode {lkm : LinkModel} (env : CodeEnvGen lkm) (L : ProgLayout env.tab) (p : _root_.L.Prog)
+    (useNoErr : Bool)
     (_hpOk : progOkB env.tab p = true)
     (_hpArgs : progArgsOkB p = true)
     (hFnLbls : ∀ {f : FnName} {fd : FunDecl}, p.lookup f = some fd →
       ∃ pc, lookupLabel env.labels (fnLabel f) = some pc) :
     ∀ (b : Nat) (s : _root_.L.Stmt),
-      (∀ b', b' < b → FnCallSimGenCallee env L p b') →
+      (∀ b', b' < b → FnCallSimGenCalleeMode env L p useNoErr b') →
       ∀ (fl : FrameLayout), FrameLayoutOk fl →
       ∀ (na nb : Var → Bool) (tco : TcoCtx) (lm : _root_.L.Mem) (loc : _root_.L.Locals)
         (sp : BitVec 64) (pfx : String) (lblId : Nat)
@@ -2525,7 +2741,6 @@ theorem progExecB_step_lbls {lkm : LinkModel} (env : CodeEnvGen lkm) (L : ProgLa
         (∀ k ∈ stmtColdAbortConstsRaw s, AbortKStubOk env pfx k) →
         b < 2 ^ 64 →
         isAligned sp 8 = true →
-        L.stackLimit.toNat + stackNeedB p b s { mem := lm, loc := loc } ≤ sp.toNat →
         sp.toNat + 8 * fl.frameSlots ≤ L.stackTop.toNat →
         lookupLabel env.labels retLbl = some retPc →
         (∀ tgt, brkLbl = some tgt → ∃ tgtPc, lookupLabel env.labels tgt = some tgtPc) →
@@ -2533,6 +2748,7 @@ theorem progExecB_step_lbls {lkm : LinkModel} (env : CodeEnvGen lkm) (L : ProgLa
         lkm.linkSpec (pre ++ (compileSR env.tab fl pfx lblId brkLbl retLbl isTail s).1 ++ post) =
           .ok (env.code, env.labels) →
         ∀ st : State,
+          StmtStackOk env L p useNoErr b s lm loc sp st →
           st.pc = BitVec.ofNat 64 (4 * lkm.totalSize pre) →
           st.getReg AbiReg.gp = L.T →
           T5GpOk L fl st →
@@ -2546,7 +2762,7 @@ theorem progExecB_step_lbls {lkm : LinkModel} (env : CodeEnvGen lkm) (L : ProgLa
             (lkm.totalSize pre + lkm.totalSize (compileSR env.tab fl pfx lblId brkLbl retLbl isTail s).1) na nb tco
             (execB p b s { mem := lm, loc := loc }) := by
   refine execB_ind (fun b s =>
-    (∀ b', b' < b → FnCallSimGenCallee env L p b') →
+    (∀ b', b' < b → FnCallSimGenCalleeMode env L p useNoErr b') →
     ∀ (fl : FrameLayout), FrameLayoutOk fl →
     ∀ (na nb : Var → Bool) (tco : TcoCtx) (lm : _root_.L.Mem) (loc : _root_.L.Locals)
       (sp : BitVec 64) (pfx : String) (lblId : Nat)
@@ -2566,7 +2782,6 @@ theorem progExecB_step_lbls {lkm : LinkModel} (env : CodeEnvGen lkm) (L : ProgLa
       (∀ k ∈ stmtColdAbortConstsRaw s, AbortKStubOk env pfx k) →
       b < 2 ^ 64 →
       isAligned sp 8 = true →
-      L.stackLimit.toNat + stackNeedB p b s { mem := lm, loc := loc } ≤ sp.toNat →
       sp.toNat + 8 * fl.frameSlots ≤ L.stackTop.toNat →
       lookupLabel env.labels retLbl = some retPc →
       (∀ tgt, brkLbl = some tgt → ∃ tgtPc, lookupLabel env.labels tgt = some tgtPc) →
@@ -2574,6 +2789,7 @@ theorem progExecB_step_lbls {lkm : LinkModel} (env : CodeEnvGen lkm) (L : ProgLa
       lkm.linkSpec (pre ++ (compileSR env.tab fl pfx lblId brkLbl retLbl isTail s).1 ++ post) =
         .ok (env.code, env.labels) →
       ∀ st : State,
+        StmtStackOk env L p useNoErr b s lm loc sp st →
         st.pc = BitVec.ofNat 64 (4 * lkm.totalSize pre) →
         st.getReg AbiReg.gp = L.T →
         T5GpOk L fl st →
@@ -2587,8 +2803,9 @@ theorem progExecB_step_lbls {lkm : LinkModel} (env : CodeEnvGen lkm) (L : ProgLa
           (lkm.totalSize pre + lkm.totalSize (compileSR env.tab fl pfx lblId brkLbl retLbl isTail s).1) na nb tco
           (execB p b s { mem := lm, loc := loc })) ?_
   intro b s ih hcall fl hfl na nb tco lm loc sp pfx lblId brkLbl retLbl retPc isTail pre post
-    hsOk hsArgs hVf hTmp hLeaf hSafe hCallRes hCopyScan habort0 habortK hb64 hal hlim htop hretLbl hbrkLbl hTail hlink
-    st hpc hgp ht5 hsp hs0 hm hf hhdr htco
+    hsOk hsArgs hVf hTmp hLeaf hSafe hCallRes hCopyScan habort0 habortK hb64 hal htop hretLbl hbrkLbl hTail hlink
+    st hlim hpc hgp ht5 hsp hs0 hm hf hhdr htco
+  have hloLim : L.stackLimit.toNat ≤ sp.toNat := hlim.stackLimit_le
   cases s with
   | skip =>
     rw [execB_base_step p b .skip _ (by simp)]
@@ -2941,21 +3158,23 @@ theorem progExecB_step_lbls {lkm : LinkModel} (env : CodeEnvGen lkm) (L : ProgLa
       have hlink1 : lkm.linkSpec (pre ++ r1.1 ++ (r2.1 ++ post)) = .ok (env.code, env.labels) := by
         simpa [List.append_assoc] using hlink
       have hlimSeq := stackNeedB_seq p b s1 s2 { mem := lm, loc := loc }
-      have hlim1 : L.stackLimit.toNat + stackNeedB p b s1 { mem := lm, loc := loc } ≤ sp.toNat := by
-        cases hx : execB p b s1 { mem := lm, loc := loc } with
-        | error _ => simp only [hx] at hlimSeq; rw [hlimSeq] at hlim; exact hlim
-        | ok res =>
-          rcases res with ⟨sig1, st1, b1⟩
-          cases sig1 with
-          | normal =>
-            simp only [hx] at hlimSeq
-            exact Nat.le_trans (Nat.add_le_add_left (Nat.le_max_left _ _) _) (by rw [← hlimSeq]; exact hlim)
-          | brk => simp only [hx] at hlimSeq; rw [hlimSeq] at hlim; exact hlim
-          | ret _ => simp only [hx] at hlimSeq; rw [hlimSeq] at hlim; exact hlim
+      have hlim1 : StmtStackOk env L p useNoErr b s1 lm loc sp st := by
+        cases hne : useNoErr <;> simp only [StmtStackOk, hne, Bool.false_eq_true, ↓reduceIte] at hlim ⊢
+        · cases hx : execB p b s1 { mem := lm, loc := loc } with
+          | error _ => simp only [hx] at hlimSeq; rw [hlimSeq] at hlim; exact hlim
+          | ok res =>
+            rcases res with ⟨sig1, st1, b1⟩
+            cases sig1 with
+            | normal =>
+              simp only [hx] at hlimSeq
+              exact Nat.le_trans (Nat.add_le_add_left (Nat.le_max_left _ _) _) (by rw [← hlimSeq]; exact hlim)
+            | brk => simp only [hx] at hlimSeq; rw [hlimSeq] at hlim; exact hlim
+            | ret _ => simp only [hx] at hlimSeq; rw [hlimSeq] at hlim; exact hlim
+        · exact hlim
       have hres1 := ih b s1 (execBRel_seq_left b s1 s2) (fun b' hb' => hcall b' hb') fl hfl n2 nb tco lm loc
         sp pfx lblId brkLbl retLbl retPc false pre (r2.1 ++ post) hsOk.1 hsArgs.1 hVf1 (by omega) hLeaf1
         hSafe1 hCallRes1 hCopyScan1 habort01 habortK1
-        hb64 hal hlim1 htop hretLbl hbrkLbl (fun h => by cases h) hlink1 st hpc hgp ht5 hsp hs0 hm hf hhdr htco
+        hb64 hal htop hretLbl hbrkLbl (fun h => by cases h) hlink1 st hlim1 hpc hgp ht5 hsp hs0 hm hf hhdr htco
       rw [execB_seq]
       cases hx1 : execB p b s1 { mem := lm, loc := loc } with
       | error err => rw [hx1] at hres1; cases err <;> exact hres1
@@ -2970,17 +3189,19 @@ theorem progExecB_step_lbls {lkm : LinkModel} (env : CodeEnvGen lkm) (L : ProgLa
           obtain ⟨k1, r1', hrun1, hpc1, hpres1, hs0_1, hb1, hm1, hf1, hout1, hhdr1⟩ := hres1
           have hlink2 : lkm.linkSpec ((pre ++ r1.1) ++ r2.1 ++ post) = .ok (env.code, env.labels) := by
             simpa [List.append_assoc] using hlink
-          have hlim2 : L.stackLimit.toNat + stackNeedB p b1 s2 st1 ≤ sp.toNat := by
-            simp only [hx1] at hlimSeq
-            exact Nat.le_trans (Nat.add_le_add_left (Nat.le_max_right _ _) _) (by rw [← hlimSeq]; exact hlim)
+          have hlim2 : StmtStackOk env L p useNoErr b1 s2 st1.mem st1.loc sp r1' := by
+            cases hne : useNoErr <;> simp only [StmtStackOk, hne, Bool.false_eq_true, ↓reduceIte] at hlim ⊢
+            · simp only [hx1] at hlimSeq
+              exact Nat.le_trans (Nat.add_le_add_left (Nat.le_max_right _ _) _) (by rw [← hlimSeq]; exact hlim)
+            · exact ⟨hlim.1, hlim.2.1.of_run_fnMask htop hrun1 hout1, hlim.2.2⟩
           have hpcEndEq : lkm.totalSize (pre ++ r1.1) + lkm.totalSize r2.1 =
               lkm.totalSize pre + lkm.totalSize (r1.1 ++ r2.1) := by
             simp only [lkm.totalSize_append, Nat.add_assoc]
           have hres2 := ih b1 s2 (execBRel_seq_right hb1 s1 s2) (fun b' hb' => hcall b' (by omega))
             fl hfl na nb tco st1.mem st1.loc sp pfx r1.2 brkLbl retLbl retPc isTail (pre ++ r1.1) post hsOk.2 hsArgs.2 hVf2
-            (by omega) hLeaf2 hSafe2 hCallRes2 hCopyScan2 habort02 habortK2 (by omega) hal hlim2 htop hretLbl hbrkLbl
+            (by omega) hLeaf2 hSafe2 hCallRes2 hCopyScan2 habort02 habortK2 (by omega) hal htop hretLbl hbrkLbl
             (fun ht => by rw [hpcEndEq]; exact hTail ht)
-            hlink2 r1' (by simpa [lkm.totalSize_append] using hpc1)
+            hlink2 r1' hlim2 (by simpa [lkm.totalSize_append] using hpc1)
             (hpres1.abi.gp.trans hgp) (ht5.of_frameNoS0 hpres1) (hpres1.abi.sp.trans hsp) hs0_1 hm1 hf1 hhdr1
             (htco.of_step L hfl (by omega) htop hpres1 hout1)
           exact hres2.prepend hfl htop k1 hrun1 hpres1 hout1 hb1 hpcEndEq
@@ -3107,26 +3328,31 @@ theorem progExecB_step_lbls {lkm : LinkModel} (env : CodeEnvGen lkm) (L : ProgLa
             simp only [hjm, ↓reduceIte]
             rw [hothJ (resReg j) ⟨resReg_ne_t6 j, (resReg_ne_preserved j).2.2.2.1⟩, hresPop j hjm]
             have h := hargWords4 j hj; simpa [hjm] using h
-          have hlimSeq := stackNeedB_seq p (b' + 1) (.call xs f args) (.ret es) { mem := lm, loc := loc }
-          have hlimCall1 : L.stackLimit.toNat + stackNeedB p (b' + 1) (.call xs f args) { mem := lm, loc := loc } ≤ sp.toNat := by
-            cases hx : execB p (b' + 1) (.call xs f args) { mem := lm, loc := loc } with
-            | error _ => simp only [hx] at hlimSeq; rw [hlimSeq] at hlim; exact hlim
-            | ok res =>
-              rcases res with ⟨sig1, st1, b1⟩
-              cases sig1 with
-              | normal =>
-                simp only [hx] at hlimSeq
-                exact Nat.le_trans (Nat.add_le_add_left (Nat.le_max_left _ _) _) (by rw [← hlimSeq]; exact hlim)
-              | brk => simp only [hx] at hlimSeq; rw [hlimSeq] at hlim; exact hlim
-              | ret _ => simp only [hx] at hlimSeq; rw [hlimSeq] at hlim; exact hlim
-          have hlimCall2 := stackNeedB_call p (b' + 1) xs f args { mem := lm, loc := loc }
-          rw [hea0, hflook] at hlimCall2; dsimp only at hlimCall2
           have hcallF := hcall b' (Nat.lt_succ_self b') f fd vs lm callerSp tco.callerRa callerSp tco.callerRetPc
             hflook (hvslen.trans hflen) (by omega)
-            (by rw [hlimCall2, ← Nat.add_assoc] at hlimCall1
-                exact Nat.le_trans hlimCall1 (by rw [hcallerSpToNat]; omega))
             (by rw [hcallerSpToNat]; exact htop) hcallerAl hcallerAl tco.hraAl hargsGeCaller
-            fnPc stJ hfnPc hpcJ (hpresJ.gp.trans hgpPop) (hpresJ.sp.trans hspPop)
+            fnPc stJ
+            (by
+              cases hne : useNoErr <;> simp only [CallStackOk, StmtStackOk, hne, Bool.false_eq_true, ↓reduceIte] at hlim ⊢
+              · have hlimSeq := stackNeedB_seq p (b' + 1) (.call xs f args) (.ret es) { mem := lm, loc := loc }
+                have hlimCall1 : L.stackLimit.toNat + stackNeedB p (b' + 1) (.call xs f args) { mem := lm, loc := loc } ≤ sp.toNat := by
+                  cases hx : execB p (b' + 1) (.call xs f args) { mem := lm, loc := loc } with
+                  | error _ => simp only [hx] at hlimSeq; rw [hlimSeq] at hlim; exact hlim
+                  | ok res =>
+                    rcases res with ⟨sig1, st1, b1⟩
+                    cases sig1 with
+                    | normal =>
+                      simp only [hx] at hlimSeq
+                      exact Nat.le_trans (Nat.add_le_add_left (Nat.le_max_left _ _) _) (by rw [← hlimSeq]; exact hlim)
+                    | brk => simp only [hx] at hlimSeq; rw [hlimSeq] at hlim; exact hlim
+                    | ret _ => simp only [hx] at hlimSeq; rw [hlimSeq] at hlim; exact hlim
+                have hlimCall2 := stackNeedB_call p (b' + 1) xs f args { mem := lm, loc := loc }
+                rw [hea0, hflook] at hlimCall2; dsimp only at hlimCall2
+                rw [hlimCall2, ← Nat.add_assoc] at hlimCall1
+                exact Nat.le_trans hlimCall1 (by rw [hcallerSpToNat]; omega)
+              · exact ⟨by rw [hcallerSpToNat]; omega,
+                  hlim.2.1.of_run_fnMask htop hrunUp (by rw [hmemJ4]; exact hpm4), hlim.2.2⟩)
+            hfnPc hpcJ (hpresJ.gp.trans hgpPop) (hpresJ.sp.trans hspPop)
             ((hothJ AbiReg.ra (by decide)).trans hraPop) (hpresJ.s0.trans hs0Pop)
             (fun hgt => absurd hgt (by omega))
             (by rw [hmemJ4]; exact hm4) (by rw [hmemJ4]; exact hhdr4) hargWordsJ
@@ -3233,17 +3459,17 @@ theorem progExecB_step_lbls {lkm : LinkModel} (env : CodeEnvGen lkm) (L : ProgLa
       (Bool.and_eq_true _ _ |>.mp (by simpa [stmtCallResValid] using hCallRes hnl)).1
     have hCallRes2 : fl.isLeaf = false → stmtCallResValid fl.alloc s2 = true := fun hnl =>
       (Bool.and_eq_true _ _ |>.mp (by simpa [stmtCallResValid] using hCallRes hnl)).2
-    exact prog_ite_step_sim env L p fl hfl b lm loc sp pfx lblId brkLbl retLbl retPc isTail c s1 s2 na nb tco
-      hsOk.1.1 hVfC hsOk.1.2 hsOk.2 hsArgs.1 hsArgs.2 hTmp hLeaf habort0 habortK hb64 hal hlim htop pre post hTail hlink
-      st hpc hgp ht5 hsp hs0 hm hf hhdr htco
+    exact prog_ite_step_sim env L p useNoErr fl hfl b lm loc sp pfx lblId brkLbl retLbl retPc isTail c s1 s2 na nb tco
+      hsOk.1.1 hVfC hsOk.1.2 hsOk.2 hsArgs.1 hsArgs.2 hTmp hLeaf habort0 habortK hb64 hal htop pre post hTail hlink
+      st hlim hpc hgp ht5 hsp hs0 hm hf hhdr htco
       (fun lid isT pre1 post1 st1 hs1Ok' hs1Args' hTmp1 hLeaf1 hlim1 hTail1 hlink1 hpc1 hgp1 ht51 hsp1 hs01 hm1 hf1 hhdr1 htco1 =>
         ih b s1 (execBRel_ite_left b c s1 s2) (fun b' hb' => hcall b' hb') fl hfl na nb tco lm loc sp pfx lid
           brkLbl retLbl retPc isT pre1 post1 hs1Ok' hs1Args' hVf1 hTmp1 hLeaf1 hSafe1 hCallRes1 hCopyScan1 habort01 habortK1
-          hb64 hal hlim1 htop hretLbl hbrkLbl hTail1 hlink1 st1 hpc1 hgp1 ht51 hsp1 hs01 hm1 hf1 hhdr1 htco1)
+          hb64 hal htop hretLbl hbrkLbl hTail1 hlink1 st1 hlim1 hpc1 hgp1 ht51 hsp1 hs01 hm1 hf1 hhdr1 htco1)
       (fun lid isT pre2 post2 st2 hs2Ok' hs2Args' hTmp2 hLeaf2 hlim2 hTail2 hlink2 hpc2 hgp2 ht52 hsp2 hs02 hm2 hf2 hhdr2 htco2 =>
         ih b s2 (execBRel_ite_right b c s1 s2) (fun b' hb' => hcall b' hb') fl hfl na nb tco lm loc sp pfx lid
           brkLbl retLbl retPc isT pre2 post2 hs2Ok' hs2Args' hVf2 hTmp2 hLeaf2 hSafe2 hCallRes2 hCopyScan2 habort02 habortK2
-          hb64 hal hlim2 htop hretLbl hbrkLbl hTail2 hlink2 st2 hpc2 hgp2 ht52 hsp2 hs02 hm2 hf2 hhdr2 htco2)
+          hb64 hal htop hretLbl hbrkLbl hTail2 hlink2 st2 hlim2 hpc2 hgp2 ht52 hsp2 hs02 hm2 hf2 hhdr2 htco2)
   | «while» c body =>
     simp only [stmtOkB, Bool.and_eq_true] at hsOk
     dsimp only [stmtArgsOkB] at hsArgs
@@ -3264,16 +3490,16 @@ theorem progExecB_step_lbls {lkm : LinkModel} (env : CodeEnvGen lkm) (L : ProgLa
         exact hSafe y ry hly
     have hCallResB : fl.isLeaf = false → stmtCallResValid fl.alloc body = true := fun hnl =>
       by simpa [stmtCallResValid] using hCallRes hnl
-    exact prog_while_step_sim env L p fl hfl b lm loc sp pfx lblId brkLbl retLbl isTail c body na nb tco
-      hsOk.1 hVfC hsOk.2 hsArgs hTmp hLeaf hb64 hal hlim htop pre post hlink st hpc hgp ht5 hsp hs0 hm hf hhdr htco
+    exact prog_while_step_sim env L p useNoErr fl hfl b lm loc sp pfx lblId brkLbl retLbl isTail c body na nb tco
+      hsOk.1 hVfC hsOk.2 hsArgs hTmp hLeaf hb64 hal htop pre post hlink st hlim hpc hgp ht5 hsp hs0 hm hf hhdr htco
       (fun b' hb' lm' loc' preB postB stB hbOk' hbArgs' hTmpB hLeafB hlimB hendLbl hlinkB hpcB hgpB ht5B hspB hs0B hmB hfB hhdrB htcoB =>
         ih b' body (execBRel_while_body_le hb' c body) (fun b'' hb'' => hcall b'' (by omega)) fl hfl
           (fun x => (stmtVarCallFree x (.while c body) (na x) (nb x)).1) na tco lm' loc' sp pfx
           (lblId + 2)
           (some s!"{pfx}_endw_{lblId}") retLbl retPc false preB postB hbOk' hbArgs' hVfB hTmpB hLeafB
-          hSafeB hCallResB hCopyScanB habort0B habortKB (by omega) hal hlimB htop hretLbl
+          hSafeB hCallResB hCopyScanB habort0B habortKB (by omega) hal htop hretLbl
           hendLbl
-          (fun h => by cases h) hlinkB stB hpcB hgpB ht5B hspB hs0B hmB hfB hhdrB htcoB)
+          (fun h => by cases h) hlinkB stB hlimB hpcB hgpB ht5B hspB hs0B hmB hfB hhdrB htcoB)
   | call xs f args =>
     simp only [stmtOkB, Bool.and_eq_true, Option.isSome_iff_exists] at hsOk
     simp only [stmtArgsOkB] at hsArgs
@@ -3307,9 +3533,67 @@ theorem progExecB_step_lbls {lkm : LinkModel} (env : CodeEnvGen lkm) (L : ProgLa
         simp [bne_iff_ne, hne, hlx] at hx2
     have hresCall : callResListValid fl.alloc xs = true := by
       simpa [stmtCallResValid] using hCallRes hnotLeaf
-    exact prog_call_step_sim env L p fl hfl b lm loc sp pfx lblId brkLbl retLbl isTail xs f args na nb tco
-      hsOk.1.2 hsOk.2 hVfArgs ⟨fd, hfl', hlen, hmin⟩ hTmp hLeaf hcfCall hnoClob hresCall hb64 hal hlim htop ⟨fnPc, hfnLbl⟩ hcall pre post hlink
-      st hpc hgp ht5 hsp hs0 hm hf hhdr
+    exact prog_call_step_sim env L p useNoErr fl hfl b lm loc sp pfx lblId brkLbl retLbl isTail xs f args na nb tco
+      hsOk.1.2 hsOk.2 hVfArgs ⟨fd, hfl', hlen, hmin⟩ hTmp hLeaf hcfCall hnoClob hresCall hb64 hal htop ⟨fnPc, hfnLbl⟩ hcall pre post hlink
+      st hlim hpc hgp ht5 hsp hs0 hm hf hhdr
+
+theorem progExecB_step_lbls {lkm : LinkModel} (env : CodeEnvGen lkm) (L : ProgLayout env.tab) (p : _root_.L.Prog)
+    (hpOk : progOkB env.tab p = true)
+    (hpArgs : progArgsOkB p = true)
+    (hFnLbls : ∀ {f : FnName} {fd : FunDecl}, p.lookup f = some fd →
+      ∃ pc, lookupLabel env.labels (fnLabel f) = some pc) :
+    ∀ (b : Nat) (s : _root_.L.Stmt),
+      (∀ b', b' < b → FnCallSimGenCallee env L p b') →
+      ∀ (fl : FrameLayout), FrameLayoutOk fl →
+      ∀ (na nb : Var → Bool) (tco : TcoCtx) (lm : _root_.L.Mem) (loc : _root_.L.Locals)
+        (sp : BitVec 64) (pfx : String) (lblId : Nat)
+        (brkLbl : Option String) (retLbl : String) (retPc : Nat) (isTail : Bool)
+        (pre post : List AsmItem),
+        stmtOkB env.tab p fl.nlocals brkLbl.isSome s = true →
+        stmtArgsOkB p s = true →
+        StmtVarsInFrame fl s →
+        usedTempsStmtR fl.isLeaf fl.alloc s ≤ fl.usedTemps →
+        (fl.isLeaf = true → stmtHasCall s = false) →
+        (∀ y ry, fl.alloc.lookup y = some ry →
+          (stmtVarSafe y (fun x => (x != y) && (fl.alloc.lookup x == some ry))
+            (!fl.isLeaf && (ry ∈ leafExtraBank)) s (na y) (nb y)).2 = true) →
+        (fl.isLeaf = false → stmtCallResValid fl.alloc s = true) →
+        (fl.useT5Gp = true → stmtHasCopyScan s = false) →
+        (stmtHasAbort0 s = true → Abort0StubOk env pfx) →
+        (∀ k ∈ stmtColdAbortConstsRaw s, AbortKStubOk env pfx k) →
+        b < 2 ^ 64 →
+        isAligned sp 8 = true →
+        L.stackLimit.toNat + stackNeedB p b s { mem := lm, loc := loc } ≤ sp.toNat →
+        sp.toNat + 8 * fl.frameSlots ≤ L.stackTop.toNat →
+        lookupLabel env.labels retLbl = some retPc →
+        (∀ tgt, brkLbl = some tgt → ∃ tgtPc, lookupLabel env.labels tgt = some tgtPc) →
+        (isTail = true → lkm.totalSize pre + lkm.totalSize (compileSR env.tab fl pfx lblId brkLbl retLbl isTail s).1 = retPc) →
+        lkm.linkSpec (pre ++ (compileSR env.tab fl pfx lblId brkLbl retLbl isTail s).1 ++ post) =
+          .ok (env.code, env.labels) →
+        ∀ st : State,
+          st.pc = BitVec.ofNat 64 (4 * lkm.totalSize pre) →
+          st.getReg AbiReg.gp = L.T →
+          T5GpOk L fl st →
+          st.getReg AbiReg.sp = sp →
+          st.getReg AbiReg.s0 = BitVec.ofNat 64 b →
+          ProgMemRel env.tab L st.mem lm →
+          ProgFrameOkLive L fl sp st loc (fun x => (stmtVarCallFree x s (na x) (nb x)).1) →
+          TabHeaderOk L st.mem →
+          TcoStateOk fl sp tco st →
+          StmtOutcomeR env L fl sp b st retLbl brkLbl
+            (lkm.totalSize pre + lkm.totalSize (compileSR env.tab fl pfx lblId brkLbl retLbl isTail s).1) na nb tco
+            (execB p b s { mem := lm, loc := loc }) := by
+  intro b s hcall fl hfl na nb tco lm loc sp pfx lblId brkLbl retLbl retPc isTail pre post
+    hsOk hsArgs hVf hTmp hLeaf hSafe hCallRes hCopyScan habort0 habortK hb64 hal hlim htop hretLbl hbrkLbl hTail hlink
+    st hpc hgp ht5 hsp hs0 hm hf hhdr htco
+  exact progExecB_step_lbls_mode env L p false hpOk hpArgs hFnLbls b s
+    (fun b' hb' f fd vs m callerSp callerRa argsPtr retPc hflook hvslen hb64 hctop hcal hargAl
+      hraAl hargsGe entryPc st hlimC =>
+      hcall b' hb' f fd vs m callerSp callerRa argsPtr retPc hflook hvslen hb64 hlimC hctop hcal hargAl
+        hraAl hargsGe entryPc st)
+    fl hfl na nb tco lm loc sp pfx lblId brkLbl retLbl retPc isTail pre post
+    hsOk hsArgs hVf hTmp hLeaf hSafe hCallRes hCopyScan habort0 habortK hb64 hal htop hretLbl hbrkLbl hTail hlink
+    st hlim hpc hgp ht5 hsp hs0 hm hf hhdr htco
 
 theorem progExecB_step_gen {lkm : LinkModel} (env : CodeEnvGen lkm) (L : ProgLayout env.tab) (p : _root_.L.Prog)
     (hpOk : progOkB env.tab p = true)
