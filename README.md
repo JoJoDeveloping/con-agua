@@ -8,11 +8,13 @@ For `RISC-V` we hand-roll [our own semantics](./ConAguaRISCV/RV64/README.md), wh
 Since `RISC-V` is a very compact architecture, this can be reviewed by a human in ~20 minutes.
 We have not otherwise validated our semantics.
 
+Well... we test the resulting RISC-V checker binary in qemu, where it seems to work. It actually exercises all instructions defined in the TCB. So remaining bugs are "in the details" and there are not really that many details to get wrong in the TCB.
+
 ## Architecture
 
-The RISC-V backend tries to optimize the code a bit, by e.g. performing register allocation. It helps keep the binary small (smaller than the x86 one) and fast in `qemu`. This of course makes the correctness proof more complicated.
+The RISC-V backend tries to optimize the code a bit, by e.g. performing clever-ish register allocation. It helps keep the binary small (smaller than the x86 one) and fast in `qemu`. This of course makes the correctness proof more complicated. The agents do not seem to care.
 
-The `main.c` file is generated from [the common one](https://github.com/JoJoDeveloping/con-agua/blob/big-move/commons/main.c). It is identical, but it can be built with the [`nolibc_rv64.h`](./nolibc_rv64.h) header, which performs raw Linux syscalls. This is useful for testing (e.g. in `qemu`) or in case one is paranoid about bugs in `libc`.
+The `main.c` file is generated from [the upstream one](https://github.com/leanprover/con-agua/blob/master/main.c). It is identical, but it can optionally be built with the [`nolibc_rv64.h`](./nolibc_rv64.h) header, which performs raw Linux syscalls. This is useful for testing (e.g. in `qemu`) or in case one is paranoid about bugs in `libc`.
 
 ## Usage
 
